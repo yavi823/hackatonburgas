@@ -152,7 +152,7 @@ static int request(qwen_client_t *client, const char *path, const char *body,
                                     &client->last_status, response, response_cap,
                                     &response_len);
     if (transport_result != 0) {
-        set_error(client, "HTTPS transport failed or response buffer was too small");
+        set_error(client, "HTTPS request failed; see Serial Monitor for [Qwen HTTPS] details");
         return -1;
     }
     if (response_len >= response_cap) {
@@ -189,7 +189,7 @@ void qwen_client_set_max_tokens(qwen_client_t *client, unsigned int max_tokens) 
 }
 
 int qwen_chat_create(qwen_client_t *client, char *chat_id_out, size_t capacity) {
-    char response[256];
+    char response[1024];
     if (!chat_id_out || !capacity) return -1;
     if (request(client, "/api/chat/new", "{}", response, sizeof(response))) return -1;
     if (json_field(response, "chat_id", chat_id_out, capacity)) {
