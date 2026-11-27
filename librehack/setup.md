@@ -57,6 +57,7 @@ Check each function's return code before using its output. On failure, print `qw
 ## Troubleshooting
 
 - **401 Unauthorized:** the key is missing, incorrect, or from an older tunnel session. Copy the current text after `#` from the host's link file.
+- **`HTTPS request failed; see Serial Monitor for [Qwen HTTPS] details`:** read the preceding `[Qwen HTTPS]` line for the TLS/HTTP error or buffer size. `TUNNEL_HOST` must be just the DNS host (no `https://`, slash, or `#`); `SHARE_TOKEN` is only the value after `#` from the same currently running tunnel.
 - **Connection/TLS error:** confirm the tunnel is still running, the host is correct, the ESP32 has internet access, and Arduino-ESP32 core 3.x is installed.
 - **No COM port:** try a USB data cable and install the USB-to-serial driver for the DevKit.
 - **Server reports model unavailable:** check that vLLM is ready with `docker compose logs -f vllm` from `librehack/server` or query `http://127.0.0.1:8000/v1/models` on the host.
