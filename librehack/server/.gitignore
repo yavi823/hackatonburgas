@@ -1,0 +1,5 @@
+.tools/
+hf-cache/
+__pycache__/
+network_config.json
+private-share-link.txt

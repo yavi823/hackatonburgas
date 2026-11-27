@@ -1,0 +1,30 @@
+services:
+  vllm:
+    image: vllm/vllm-openai:latest
+    container_name: qwen3-vllm
+    command:
+      - nvidia/Qwen3-8B-NVFP4
+      - --served-model-name
+      - Qwen3-8B-NVFP4
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --dtype
+      - auto
+      - --max-model-len
+      - "8192"
+      - --gpu-memory-utilization
+      - "0.90"
+      - --max-num-seqs
+      - "2"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./hf-cache:/root/.cache/huggingface
+    environment:
+      HF_HOME: /root/.cache/huggingface
+      HF_XET_HIGH_PERFORMANCE: "1"
+    shm_size: 8gb
+    gpus: all
+    restart: unless-stopped

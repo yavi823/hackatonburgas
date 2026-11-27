@@ -1,0 +1,9 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "api_base": "http://127.0.0.1:8000/v1",
+  "model": "Qwen3-8B-NVFP4",
+  "max_prompt_chars": 2000,
+  "requests_per_minute": 6,
+  "token": ""
+}
