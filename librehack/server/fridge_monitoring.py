@@ -11,12 +11,15 @@ import urllib.request
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.dates as mdates
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+
+LOCAL_TIMEZONE = ZoneInfo("Europe/Sofia")
 
 
 class FridgeEpisodeMonitor:
@@ -73,8 +76,8 @@ class FridgeEpisodeMonitor:
         points = [item for values in series.values() for item in values]
         if not points:
             points = [(time.time(), threshold_c)]
-        start_dt = datetime.fromtimestamp(min(t for t, _ in points), timezone.utc)
-        end_dt = datetime.fromtimestamp(max(t for t, _ in points), timezone.utc)
+        start_dt = datetime.fromtimestamp(min(t for t, _ in points), LOCAL_TIMEZONE)
+        end_dt = datetime.fromtimestamp(max(t for t, _ in points), LOCAL_TIMEZONE)
         fig = Figure(figsize=(12, 6.5), dpi=160, facecolor="#101722", constrained_layout=True)
         FigureCanvasAgg(fig)
         ax = fig.subplots()
@@ -84,7 +87,7 @@ class FridgeEpisodeMonitor:
         for key in ("guardian_max", "fridge_sim"):
             values = sorted(series.get(key, []))
             if values:
-                stamps = [datetime.fromtimestamp(stamp, timezone.utc) for stamp, _ in values]
+                stamps = [datetime.fromtimestamp(stamp, LOCAL_TIMEZONE) for stamp, _ in values]
                 temps = [value for _, value in values]
                 ax.plot(stamps, temps, color=colors[key], label=labels[key], linewidth=2.4,
                         marker="o", markersize=3.2, alpha=0.95)
@@ -94,8 +97,8 @@ class FridgeEpisodeMonitor:
                         color="#ffd166", alpha=0.08)
         ax.set_title(f"Fridge emergency episode {episode_id}", color="#f3f6fc", fontsize=15, loc="left", pad=16)
         ax.set_ylabel("Temperature (°C)", color="#d8e0ed")
-        ax.set_xlabel("Time (UTC)", color="#d8e0ed")
-        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M:%S", tz=timezone.utc))
+        ax.set_xlabel("Time (Europe/Sofia)", color="#d8e0ed")
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M:%S", tz=LOCAL_TIMEZONE))
         fig.autofmt_xdate(rotation=0, ha="center")
         ax.grid(True, color="#778399", alpha=0.22, linewidth=0.8)
         ax.tick_params(colors="#b8c4d6")
@@ -138,8 +141,8 @@ class FridgeEpisodeMonitor:
         if remaining or not duration_parts:
             duration_parts.append(f"{remaining} second{'' if remaining == 1 else 's'}")
         duration_label = ", ".join(duration_parts)
-        start_label = datetime.fromtimestamp(started_at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        end_label = datetime.fromtimestamp(ended_at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        start_label = datetime.fromtimestamp(started_at, LOCAL_TIMEZONE).strftime("%Y-%m-%d %H:%M:%S %Z")
+        end_label = datetime.fromtimestamp(ended_at, LOCAL_TIMEZONE).strftime("%Y-%m-%d %H:%M:%S %Z")
         peak_label = "No guardian readings recorded" if peak_temperature is None else f"{peak_temperature:.2f} °C"
 
         message = EmailMessage()
@@ -170,7 +173,7 @@ class FridgeEpisodeMonitor:
             "</table><h2 style=\"font-size:18px\">Temperature during the incident</h2>"
             "<img src=\"cid:episode-graph\" alt=\"Guardian and fridge temperatures during the incident\" "
             "style=\"display:block;width:100%;height:auto;border:1px solid #dce2ea;border-radius:6px\">"
-            f"<p style=\"margin:16px 0 0;color:#667085;font-size:12px\">Incident reference: {episode_id} · Times shown in UTC.</p>"
+            f"<p style=\"margin:16px 0 0;color:#667085;font-size:12px\">Incident reference: {episode_id} · Times shown in Bulgarian local time (Europe/Sofia).</p>"
             "</div></body></html>",
             subtype="html",
         )
