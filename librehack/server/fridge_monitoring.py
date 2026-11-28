@@ -110,7 +110,8 @@ class FridgeEpisodeMonitor:
         return png_path, svg_path
 
     @staticmethod
-    def send_episode_email(config, episode_id, outcome, started_at, ended_at, png_path, svg_path):
+    def send_episode_email(config, episode_id, outcome, started_at, ended_at, png_path,
+                           samples=(), threshold_c=30.0):
         if not config.get("enabled"):
             return False, "email report disabled"
         recipient = str(config.get("to_email", "")).strip()
@@ -122,32 +123,69 @@ class FridgeEpisodeMonitor:
         if not all((recipient, sender, smtp_user, smtp_password, host)):
             return False, "email report settings are incomplete"
 
+        outcome_labels = {
+            "recovered": "Temperature recovered",
+            "closed_after_recovery": "Temperature recovered",
+            "not_recovered": "Recovery not confirmed",
+            # Retain readable handling for episode journals created by older versions.
+            "expired_unrecovered": "Recovery not confirmed",
+        }
+        result_label = outcome_labels.get(outcome, "Monitoring finished")
+        peak_temperature = max(
+            (float(sample["guardian_max"]) for sample in samples
+             if isinstance(sample, dict) and isinstance(sample.get("guardian_max"), (int, float))),
+            default=None,
+        )
+        duration_seconds = max(0, round(ended_at - started_at))
+        duration_parts = []
+        remaining = duration_seconds
+        for size, label in ((86400, "day"), (3600, "hour"), (60, "minute")):
+            value, remaining = divmod(remaining, size)
+            if value:
+                duration_parts.append(f"{value} {label}{'' if value == 1 else 's'}")
+        if remaining or not duration_parts:
+            duration_parts.append(f"{remaining} second{'' if remaining == 1 else 's'}")
+        duration_label = ", ".join(duration_parts)
+        start_label = datetime.fromtimestamp(started_at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        end_label = datetime.fromtimestamp(ended_at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        peak_label = "No guardian readings recorded" if peak_temperature is None else f"{peak_temperature:.2f} °C"
+
         message = EmailMessage()
-        message["Subject"] = f"Fridge alert episode {episode_id}: {outcome}"
+        message["Subject"] = f"FRIDGE EMERGENCY ALERT: {result_label} (peak {peak_label})"
         message["From"] = sender
         message["To"] = recipient
-        start_label = datetime.fromtimestamp(started_at, timezone.utc).isoformat(timespec="seconds")
-        end_label = datetime.fromtimestamp(ended_at, timezone.utc).isoformat(timespec="seconds")
         message.set_content(
-            f"Fridge emergency episode {episode_id} ended with status: {outcome}.\n"
-            f"Started: {start_label}\nEnded: {end_label}\n\n"
-            "The temperature graph is embedded in the HTML version and attached as PNG and SVG."
+            "FRIDGE TEMPERATURE EMERGENCY REPORT\n\n"
+            f"Result: {result_label}\n"
+            f"Alarm threshold: {threshold_c:.1f} °C\n"
+            f"Highest guardian reading: {peak_label}\n"
+            f"Monitoring period: {duration_label} (includes the recovery watch period)\n"
+            f"Started: {start_label}\n"
+            f"Monitoring ended: {end_label}\n\n"
+            "The temperature graph is included in the HTML version of this email.\n"
+            f"Incident reference: {episode_id}"
         )
         message.add_alternative(
-            f"<html><body><h2>Fridge emergency episode {episode_id}</h2>"
-            f"<p>Status: <b>{outcome}</b><br>Started: {start_label}<br>Ended: {end_label}</p>"
-            "<p>Temperature readings across the alert episode:</p>"
-            "<img src=\"cid:episode-graph\" alt=\"Fridge episode temperature graph\" "
-            "style=\"max-width:100%;height:auto\"></body></html>",
+            "<html><body style=\"margin:0;background:#f3f5f8;font-family:Arial,sans-serif;color:#17212f\">"
+            "<div style=\"max-width:760px;margin:24px auto;padding:24px;background:#fff;border:1px solid #dce2ea;border-radius:12px\">"
+            "<p style=\"margin:0 0 8px;color:#b42318;font-weight:bold;letter-spacing:.04em\">&#9888; FRIDGE TEMPERATURE ALERT</p>"
+            f"<h1 style=\"margin:0 0 20px;font-size:24px\">{result_label}</h1>"
+            "<table style=\"width:100%;border-collapse:collapse;margin-bottom:20px\">"
+            f"<tr><td style=\"padding:9px;border-bottom:1px solid #e7ebf0\">Alarm threshold</td><td style=\"padding:9px;border-bottom:1px solid #e7ebf0;font-weight:bold\">{threshold_c:.1f} &deg;C</td></tr>"
+            f"<tr><td style=\"padding:9px;border-bottom:1px solid #e7ebf0\">Highest guardian reading</td><td style=\"padding:9px;border-bottom:1px solid #e7ebf0;font-weight:bold;color:#b42318\">{peak_label}</td></tr>"
+            f"<tr><td style=\"padding:9px;border-bottom:1px solid #e7ebf0\">Monitoring period</td><td style=\"padding:9px;border-bottom:1px solid #e7ebf0\">{duration_label} <span style=\"color:#667085\">(includes recovery watch)</span></td></tr>"
+            f"<tr><td style=\"padding:9px;border-bottom:1px solid #e7ebf0\">Started</td><td style=\"padding:9px;border-bottom:1px solid #e7ebf0\">{start_label}</td></tr>"
+            f"<tr><td style=\"padding:9px\">Monitoring ended</td><td style=\"padding:9px\">{end_label}</td></tr>"
+            "</table><h2 style=\"font-size:18px\">Temperature during the incident</h2>"
+            "<img src=\"cid:episode-graph\" alt=\"Guardian and fridge temperatures during the incident\" "
+            "style=\"display:block;width:100%;height:auto;border:1px solid #dce2ea;border-radius:6px\">"
+            f"<p style=\"margin:16px 0 0;color:#667085;font-size:12px\">Incident reference: {episode_id} · Times shown in UTC.</p>"
+            "</div></body></html>",
             subtype="html",
         )
         html = message.get_payload()[-1]
         html.add_related(Path(png_path).read_bytes(), maintype="image", subtype="png", cid="<episode-graph>",
                          filename=Path(png_path).name)
-        message.add_attachment(Path(png_path).read_bytes(), maintype="image", subtype="png",
-                               filename=Path(png_path).name)
-        message.add_attachment(Path(svg_path).read_bytes(), maintype="image", subtype="svg+xml",
-                               filename=Path(svg_path).name)
         context = ssl.create_default_context()
         if port == 465:
             with smtplib.SMTP_SSL(host, port, timeout=20, context=context) as server:
