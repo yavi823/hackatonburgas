@@ -155,7 +155,7 @@ static void print_help() {
   Serial.println("  fan off           - Stop circulation fan");
   Serial.println("  door open         - Open door (drifts toward ambient temp)");
   Serial.println("  door close        - Close door");
-  Serial.println("  shutdown          - Activate shutdown (blue LED, target -6.7 C)");
+  Serial.println("  shutdown          - Activate simulator shutdown (fan off, target -6.7 C)");
   Serial.print("> ");
 }
 
@@ -294,7 +294,7 @@ bool serial_cmd_execute_remote(const char *command_id, bool has_target, float ta
   } else if (strcmp(command_id, "SHUTDOWN") == 0 && !has_target) {
     fridge_service_shutdown(g_fridge);
     apply_and_report();
-    serial_cmd_log_event(command_id, "executed", "simulator shutdown target applied; blue LED on");
+    serial_cmd_log_event(command_id, "executed", "simulator shutdown target applied; fan output is low");
   } else {
     serial_cmd_log_event(command_id, "rejected", "unknown command or invalid parameter set");
     return false;

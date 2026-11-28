@@ -75,7 +75,7 @@
     },
     {
       "command_id": "SHUTDOWN",
-      "description": "LedController serial command: shutdown. Enters simulator shutdown mode, targets -6.7 C, and turns on the blue indicator.",
+      "description": "LedController serial command: shutdown. Enters simulator shutdown mode, targets -6.7 C, and leaves the fan output low.",
       "wire_command": "shutdown",
       "execution_scope": "ledcontroller_sim_v1",
       "parameters": {},

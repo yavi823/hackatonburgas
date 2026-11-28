@@ -23,7 +23,7 @@ static const led_descriptor_t LED_DESCRIPTORS[LED_COUNT] = {
   { LED_GREEN_PIN,  "green (IO12)"  },
   { LED_YELLOW_PIN, "yellow (IO14)" },
   { LED_RED_PIN,    "red/temp output (IO27)" },
-  { LED_BLUE_PIN,   "blue (IO26)"   }
+  { LED_BLUE_PIN,   "fan output (IO26)" }
 };
 
 static fridge_state_t g_fridge;
@@ -327,6 +327,11 @@ void setup() {
   } else {
     Serial.println("Startup simulator command SET_TEMP failed; keeping initialized temperature.");
   }
+  fridge_service_set_fan(&g_fridge, true, g_fridge.current_temp_c);
+  fridge_indicators_update(&g_fridge, TEMP_WARN_THRESHOLD_C, TEMP_CRIT_THRESHOLD_C);
+  fridge_print_status(&g_fridge);
+  serial_cmd_log_event("FAN_TARGET", "executed", "default startup fan enabled; target held at current temperature");
+  Serial.println("Default simulator fan enabled; GPIO26 set HIGH.");
 
   const uint32_t now = millis();
   g_last_sensor_poll_ms = now - TEMP_POLL_INTERVAL_MS;

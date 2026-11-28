@@ -61,7 +61,7 @@
     {
       "id": "manual-only-aggressive-test-actions",
       "title": "Aggressive or temperature-increasing simulator actions",
-      "text": "DEFROST_TARGET, DOOR_OPEN, and SHUTDOWN are available simulator commands for deliberate manual testing, not normal automatic recovery recommendations. SHUTDOWN applies the simulator's fixed -6.7 C target and blue indicator; it is not a safe shutdown of real refrigeration hardware. Do not dispatch these commands autonomously. Return no action and require a deliberate operator test.",
+      "text": "DEFROST_TARGET, DOOR_OPEN, and SHUTDOWN are available simulator commands for deliberate manual testing, not normal automatic recovery recommendations. SHUTDOWN applies the simulator's fixed -6.7 C target and leaves the fan output low; it is not a safe shutdown of real refrigeration hardware. Do not dispatch these commands autonomously. Return no action and require a deliberate operator test.",
       "command_id": null,
       "operator_needed": true
     }

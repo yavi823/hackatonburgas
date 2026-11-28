@@ -4,7 +4,7 @@
  *   < 27.5 C            -> green  (IO12)
  *   27.5 C .. < 30.0 C  -> yellow (IO14)
  *   >= 30.0 C           -> red    (IO27)
- *   shutdown active     -> blue   (IO26)
+ *   fan active          -> GPIO26 HIGH
  */
 #include <ArduinoJson.h>
 #include <Preferences.h>
@@ -25,7 +25,7 @@ static const led_descriptor_t LED_DESCRIPTORS[LED_COUNT] = {
   { LED_GREEN_PIN,  "green (IO12)"  },
   { LED_YELLOW_PIN, "yellow (IO14)" },
   { LED_RED_PIN,    "red (IO27)"    },
-  { LED_BLUE_PIN,   "blue (IO26)"   }
+  { LED_BLUE_PIN,   "fan output (IO26)" }
 };
 
 static fridge_state_t g_fridge;
@@ -199,9 +199,12 @@ void setup() {
 
   led_array_init(LED_DESCRIPTORS, LED_COUNT, LED_ACTIVE_HIGH);
   fridge_init(&g_fridge, FRIDGE_INITIAL_TEMP_C);
+  fridge_service_set_fan(&g_fridge, true, FRIDGE_INITIAL_TEMP_C);
   fridge_indicators_update(&g_fridge, TEMP_WARN_THRESHOLD_C, TEMP_CRIT_THRESHOLD_C);
   fridge_print_status(&g_fridge);
   serial_cmd_init(&g_fridge);
+  serial_cmd_log_event("FAN_TARGET", "executed", "default startup fan enabled; target held at initial temperature");
+  Serial.println("Default simulator fan enabled; GPIO26 set HIGH.");
 
   g_last_step_ms = millis();
 }

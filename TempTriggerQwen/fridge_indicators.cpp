@@ -15,5 +15,5 @@ void fridge_indicators_update(const fridge_state_t *fridge, float warn_c, float 
   led_array_set(LED_GREEN, is_green);
   led_array_set(LED_YELLOW, is_yellow);
   led_array_set(LED_RED, is_red);
-  led_array_set(LED_BLUE, fridge->shutdown_active);
+  led_array_set(LED_BLUE, fridge->fan_active);
 }

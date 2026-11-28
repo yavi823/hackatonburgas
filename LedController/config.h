@@ -19,7 +19,7 @@ static const uint32_t SERIAL_BAUD_RATE = 115200;
 static const uint8_t LED_GREEN_PIN = 12;
 static const uint8_t LED_YELLOW_PIN = 14;
 static const uint8_t LED_RED_PIN = 27;
-static const uint8_t LED_BLUE_PIN = 26;
+static const uint8_t LED_BLUE_PIN = 26;  // Fan-state output: HIGH while the simulator fan is on.
 static const bool LED_ACTIVE_HIGH = true;
 
 // Thermal indicator thresholds (Celsius)

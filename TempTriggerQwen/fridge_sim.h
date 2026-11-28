@@ -40,7 +40,7 @@ void fridge_service_set_fan(fridge_state_t *fridge, bool enabled, float target_t
 /* Door state service: open door drifts chamber temperature toward ambient_temp_c. */
 void fridge_service_set_door_open(fridge_state_t *fridge, bool open, float ambient_temp_c);
 
-/* Shutdown service: activates shutdown mode (blue LED) and targets FRIDGE_SHUTDOWN_TARGET_C. */
+/* Shutdown service: clears actuator states (including fan) and targets FRIDGE_SHUTDOWN_TARGET_C. */
 void fridge_service_shutdown(fridge_state_t *fridge);
 
 /* Advances the thermal simulation by one tick toward target_temp_c; returns true if changed. */
