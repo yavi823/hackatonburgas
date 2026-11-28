@@ -35,7 +35,7 @@ class FridgeEpisodeMonitor:
         self.log_dir.mkdir(parents=True, exist_ok=True)
         sample_epoch = fields.pop("time", None)
         record = {"episode_id": episode_id, "event": event, **fields,
-                  "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
+                  "time": datetime.now(LOCAL_TIMEZONE).isoformat(timespec="milliseconds")}
         if sample_epoch is not None:
             record["sample_time_epoch"] = sample_epoch
         path = self.log_dir / f"{episode_id}.jsonl"

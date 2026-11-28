@@ -10,6 +10,7 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from command_store import CommandVectorStore
 from fridge_metrics import FridgeMetrics
@@ -44,10 +45,12 @@ SCHEMA = {
     "additionalProperties": False,
 }
 
+LOCAL_TIMEZONE = ZoneInfo("Europe/Sofia")
+
 
 def _log(event: str, **fields):
     """Emit one terminal-safe, structured live log line; JSON escapes control characters."""
-    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    timestamp = datetime.now(LOCAL_TIMEZONE).isoformat(timespec="seconds")
     details = json.dumps(fields, ensure_ascii=True, separators=(",", ":"), default=str)
     print(f"[emergency {timestamp}] {event} {details}", flush=True)
 
