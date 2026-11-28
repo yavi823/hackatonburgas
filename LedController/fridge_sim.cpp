@@ -2,7 +2,6 @@
 
 #include <Arduino.h>
 #include <math.h>
-
 #include "config.h"
 
 static float clamp_temp(float temp_c) {
