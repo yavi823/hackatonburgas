@@ -17,6 +17,7 @@
     "fridge_id": "fridge-01",
     "state_db_path": ".tools/emergency_state.sqlite3",
     "command_catalog_path": "commands.json",
+    "playbook_path": "playbooks.json",
     "vector_db_path": ".tools/command_vectors",
     "command_profile": "ledcontroller_sim_v1",
     "dispatch_enabled": true

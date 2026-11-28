@@ -6,6 +6,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -42,13 +43,30 @@ def main():
     child_env = os.environ.copy()
     child_env["QWEN_SHARE_KEY"] = share_key
     local_server = subprocess.Popen(
-        [sys.executable, str(HERE / "wifi_chat.py")],
+        [sys.executable, "-u", str(HERE / "wifi_chat.py")],
         cwd=HERE,
         env=child_env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        # Relay server output through this process so it remains visible even
+        # when Windows starts the child without its own console window.
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+    def relay_server_output():
+        if local_server.stdout is not None:
+            for line in local_server.stdout:
+                print(line, end="", flush=True)
+
+    server_output = threading.Thread(
+        target=relay_server_output,
+        name="qwen-server-log-relay",
+        daemon=True,
+    )
+    server_output.start()
     tunnel = None
     try:
         wait_local_server(local_server)
@@ -91,6 +109,9 @@ def main():
                 local_server.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 local_server.kill()
+        if local_server.stdout is not None:
+            local_server.stdout.close()
+        server_output.join(timeout=2)
 
 
 if __name__ == "__main__":
