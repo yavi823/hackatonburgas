@@ -8,7 +8,7 @@ import time
 import urllib.request
 import uuid
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from command_store import CommandVectorStore
@@ -47,7 +47,7 @@ SCHEMA = {
 
 def _log(event: str, **fields):
     """Emit one terminal-safe, structured live log line; JSON escapes control characters."""
-    timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     details = json.dumps(fields, ensure_ascii=True, separators=(",", ":"), default=str)
     print(f"[emergency {timestamp}] {event} {details}", flush=True)
 
@@ -163,15 +163,23 @@ class EmergencyCoordinator:
             self._accept_sequence("guardian", body.get("guardian_id"), body.get("boot_id"), body.get("seq"))
             now = time.monotonic()
             self._expire_locked(now)
+            received_at_utc = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
             sample = {"temperature_c": float(temperature), "sensors_c": [float(value) for value in sensors], "received_monotonic": now,
+                      "received_at_utc": received_at_utc,
+                      "device_time": str(body.get("device_time", ""))[:24],
+                      "uptime_ms": body.get("uptime_ms") if type(body.get("uptime_ms")) is int else None,
                       "guardian_id": body["guardian_id"], "boot_id": body["boot_id"], "seq": body["seq"]}
             self.guardian = sample
-            self.guardian_samples.append({"temperature_c": sample["temperature_c"], "sensors_c": sample["sensors_c"], "seq": sample["seq"]})
+            self.guardian_samples.append({"temperature_c": sample["temperature_c"], "sensors_c": sample["sensors_c"],
+                                          "seq": sample["seq"], "device_time": sample["device_time"],
+                                          "uptime_ms": sample["uptime_ms"], "received_at_utc": received_at_utc})
             if temperature >= self.threshold:
                 if self.state == "IDLE":
                     self.episode_id = uuid.uuid4().hex[:16]
                     self.guardian_samples.clear()
-                    self.guardian_samples.append({"temperature_c": sample["temperature_c"], "sensors_c": sample["sensors_c"], "seq": sample["seq"]})
+                    self.guardian_samples.append({"temperature_c": sample["temperature_c"], "sensors_c": sample["sensors_c"],
+                                                  "seq": sample["seq"], "device_time": sample["device_time"],
+                                                  "uptime_ms": sample["uptime_ms"], "received_at_utc": received_at_utc})
                     self.fridge_events.clear()
                     self.memory.clear()
                 self.state = "ACTIVE"
@@ -202,6 +210,7 @@ class EmergencyCoordinator:
                 "result": str(event.get("result", ""))[:32],
                 "detail_untrusted": str(event.get("detail", ""))[:256],
                 "device_time": str(event.get("device_time", ""))[:48],
+                "uptime_ms": event.get("uptime_ms") if type(event.get("uptime_ms")) is int else None,
             })
         accepted_events = []
         with self.changed:
@@ -211,7 +220,10 @@ class EmergencyCoordinator:
             now = time.monotonic()
             self._expire_locked(now)
             self.fridge = {"temperature_c": temperature, "mode_untrusted": str(body.get("mode", ""))[:32],
-                           "seq": body["seq"], "received_monotonic": now}
+                           "seq": body["seq"], "received_monotonic": now,
+                           "received_at_utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                           "device_time": str(body.get("device_time", ""))[:24],
+                           "uptime_ms": body.get("uptime_ms") if type(body.get("uptime_ms")) is int else None}
             for event in clean_events:
                 event_id = event["event_id"]
                 key = (body["fridge_id"], body["boot_id"], event_id)
@@ -255,6 +267,8 @@ class EmergencyCoordinator:
                 "seq": body["seq"],
                 "temperature_c": fridge_temperature,
                 "mode": body.get("mode", ""),
+                "device_time": body.get("device_time", ""),
+                "uptime_ms": body.get("uptime_ms"),
                 "events": events,
             }
             fridge_status = self.fridge_report(fridge_body)
@@ -283,6 +297,8 @@ class EmergencyCoordinator:
                       "fridge_sim": float(fridge_temperature), "mode": mode,
                       "actuators": actuators,
                       "sensors_c": [float(value) for value in body.get("sensors_c", [])],
+                      "device_time": str(body.get("device_time", ""))[:24],
+                      "uptime_ms": body.get("uptime_ms") if type(body.get("uptime_ms")) is int else None,
                       "seq": body.get("seq")}
             self.metrics.observe(sample["sensors_c"], sample["guardian_max"], sample["fridge_sim"], mode, actuators)
             self.metrics.set_emergency_state(self.state, self.recovery_streak)
@@ -586,12 +602,18 @@ class EmergencyCoordinator:
             "temperature_c": self.guardian["temperature_c"],
             "sensors_c": self.guardian["sensors_c"],
             "age_seconds": round(now - self.guardian["received_monotonic"], 2),
+            "device_time": self.guardian.get("device_time", ""),
+            "uptime_ms": self.guardian.get("uptime_ms"),
+            "received_at_utc": self.guardian.get("received_at_utc"),
             "samples": list(self.guardian_samples),
         }
         fridge = None if self.fridge is None else {
             "temperature_c_untrusted": self.fridge["temperature_c"],
             "mode_untrusted": self.fridge["mode_untrusted"],
             "age_seconds": round(now - self.fridge["received_monotonic"], 2),
+            "device_time": self.fridge.get("device_time", ""),
+            "uptime_ms": self.fridge.get("uptime_ms"),
+            "received_at_utc": self.fridge.get("received_at_utc"),
             "events_untrusted": list(self.fridge_events),
         }
         return {"episode_id": self.episode_id, "revision": self.revision, "threshold_c": self.threshold,

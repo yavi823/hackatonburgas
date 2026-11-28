@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "device_clock.h"
 #include "fridge_indicators.h"
 #include "led_array.h"
 
@@ -20,6 +21,8 @@ typedef struct {
   char command_id[40];
   char result[24];
   char detail[128];
+  char timestamp_utc[24];
+  uint32_t uptime_ms;
 } command_event_t;
 
 static const size_t EVENT_CAPACITY = 12;
@@ -68,10 +71,21 @@ void serial_cmd_log_event(const char *command_id, const char *result, const char
   snprintf(event->command_id, sizeof(event->command_id), "%s", command_id);
   snprintf(event->result, sizeof(event->result), "%s", result);
   snprintf(event->detail, sizeof(event->detail), "%s", detail);
+  event->uptime_ms = millis();
+  if (!device_clock_format_utc(event->timestamp_utc, sizeof(event->timestamp_utc))) {
+    event->timestamp_utc[0] = '\0';
+  }
 
   // Keep fridge actions visually distinct from status and Wi-Fi diagnostics.
-  Serial.printf("[FRIDGE EVENT #%04lu] %-16s | %-9s | ",
-                (unsigned long)event->id, event->command_id, event->result);
+  if (event->timestamp_utc[0]) {
+    Serial.printf("[FRIDGE EVENT #%04lu UTC=%s uptime=%lums] %-16s | %-9s | ",
+                  (unsigned long)event->id, event->timestamp_utc,
+                  (unsigned long)event->uptime_ms, event->command_id, event->result);
+  } else {
+    Serial.printf("[FRIDGE EVENT #%04lu UTC=unsynced uptime=%lums] %-16s | %-9s | ",
+                  (unsigned long)event->id, (unsigned long)event->uptime_ms,
+                  event->command_id, event->result);
+  }
   for (const unsigned char *ch = (const unsigned char *)event->detail; *ch; ++ch) {
     Serial.write((*ch >= 0x20 && *ch < 0x7f) ? *ch : '.');
   }
@@ -90,10 +104,16 @@ uint32_t serial_cmd_copy_events_json(uint32_t after_id, char *out, size_t capaci
     if (event->id <= after_id) continue;
     char item[320];
     size_t item_used = 0;
-    int n = snprintf(item, sizeof(item), "{\"event_id\":\"%lu\",\"command_id\":",
+    int n = snprintf(item, sizeof(item), "{\"event_id\":\"%lu\",\"device_time\":",
                      (unsigned long)event->id);
     if (n < 0 || (size_t)n >= sizeof(item)) break;
     item_used = (size_t)n;
+    if (!append_json_string(item, sizeof(item), &item_used, event->timestamp_utc) ||
+        item_used + 32 >= sizeof(item)) break;
+    n = snprintf(item + item_used, sizeof(item) - item_used,
+                 ",\"uptime_ms\":%lu,\"command_id\":", (unsigned long)event->uptime_ms);
+    if (n < 0 || (size_t)n >= sizeof(item) - item_used) break;
+    item_used += (size_t)n;
     if (!append_json_string(item, sizeof(item), &item_used, event->command_id) ||
         item_used + 12 >= sizeof(item)) break;
     n = snprintf(item + item_used, sizeof(item) - item_used, ",\"result\":");

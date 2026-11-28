@@ -4,6 +4,7 @@
 #include <math.h>
 
 #include "config.h"
+#include "device_clock.h"
 
 static float clamp_temp(float temp_c) {
   if (temp_c < FRIDGE_MIN_TEMP_C) {
@@ -151,6 +152,12 @@ const char *fridge_mode_name(fridge_mode_t mode) {
 void fridge_print_status(const fridge_state_t *fridge) {
   if (fridge == nullptr) {
     return;
+  }
+  char timestamp[24];
+  if (device_clock_format_utc(timestamp, sizeof(timestamp))) {
+    Serial.printf("[FRIDGE STATUS UTC=%s] ", timestamp);
+  } else {
+    Serial.printf("[FRIDGE STATUS UTC=unsynced uptime=%lums] ", (unsigned long)millis());
   }
   Serial.printf("Fridge [%s] | Temp: %.2f C -> Target: %.2f C | Cooler:%s Defrost:%s Fan:%s Door:%s Shutdown:%s\n",
                 fridge_mode_name(fridge->mode),
