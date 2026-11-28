@@ -1,0 +1,29 @@
+groups:
+  - name: offline_guardian_alerts
+    rules:
+      - alert: HighTemp
+        expr: fridge_temp_celsius > 28
+        for: 5s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Критично висока температура в хладилника!"
+          description: "Измерена температура: {{ $value }} C. Проверете стоката веднага."
+
+      - alert: PowerLoss
+        expr: fridge_power_ok == 0
+        for: 3s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Спиране на тока (220V)!"
+          description: "Хладилният възел премина на резервно захранване."
+
+      - alert: SensorOrLinkLost
+        expr: fridge_sensor_ok == 0 or absent(fridge_temp_celsius)
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Прекъснат сензор или изгубена връзка (Саботаж)!"
+          description: "DS18B20 връща грешка (-127C) или Arduino спря да предава данни."

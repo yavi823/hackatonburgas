@@ -1,0 +1,45 @@
+# Starts Prometheus, Alertmanager, and Grafana.
+# Run from this directory:  docker compose up -d
+#
+# Port mapping (chosen to avoid the vLLM container on 127.0.0.1:8000):
+#   Prometheus   → http://localhost:9091
+#   Alertmanager → http://localhost:9094
+#   Grafana      → http://localhost:3001  (admin / admin)
+#
+# host_bridge.py must be running on the host machine FIRST:
+#   python host_bridge.py
+# It exposes Prometheus metrics on :8001 and the alert webhook on :5000.
+
+services:
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: og_prometheus
+    restart: always
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  alertmanager:
+    image: prom/alertmanager:latest
+    container_name: og_alertmanager
+    restart: always
+    ports:
+      - "9094:9093"
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: og_grafana
+    restart: always
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin

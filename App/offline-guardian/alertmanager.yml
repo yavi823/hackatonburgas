@@ -1,0 +1,28 @@
+global:
+  smtp_smarthost: "smtp.gmail.com:587"
+  smtp_from: "vashiat_email@gmail.com"
+  smtp_auth_username: "vashiat_email@gmail.com"
+  # Generate a 16-char App Password from:
+  # Google Account → Security → 2-Step Verification → App passwords
+  smtp_auth_password: "16_символна_app_password"
+  smtp_require_tls: true
+
+route:
+  receiver: "guardian-notify"
+  group_wait: 3s
+  group_interval: 15s
+  repeat_interval: 5m
+
+receivers:
+  - name: "guardian-notify"
+    email_configs:
+      - to: "poluchatel@gmail.com"
+        send_resolved: true
+    webhook_configs:
+      # Primary: wifi_chat.py handles the alert, calls LLM, then forwards
+      # the decision to host_bridge.py /cmd → Arduino serial port.
+      - url: "http://host.docker.internal:8765/alert"
+        send_resolved: false
+      # Fallback: host_bridge.py handles it directly (if wifi_chat.py is down)
+      - url: "http://host.docker.internal:5000/alert"
+        send_resolved: false
