@@ -187,6 +187,17 @@ def load_config():
     config.setdefault("requests_per_minute", 6)
     emergency_config = config.setdefault("emergency", {})
     emergency_config.setdefault("enabled", True)
+    email_report = emergency_config.setdefault("email_report", {})
+    for key, value in {
+        "enabled": False,
+        "to_email": "",
+        "from_email": "",
+        "smtp_host": "smtp.gmail.com",
+        "smtp_port": 587,
+        "smtp_username": "",
+        "smtp_password": "",
+    }.items():
+        email_report.setdefault(key, value)
     return config
 
 

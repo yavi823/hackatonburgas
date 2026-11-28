@@ -47,20 +47,25 @@ def wait_local_server(local_server, timeout=600):
     raise SystemExit("Local chat did not start. Check Docker with: docker compose logs -f vllm")
 
 
-def ensure_metrics_dependency():
-    """Install the exporter library into this exact launcher interpreter if missing."""
-    if importlib.util.find_spec("prometheus_client") is not None:
+def ensure_monitoring_dependencies():
+    """Install the exporter and graph libraries into this launcher interpreter if missing."""
+    missing = []
+    if importlib.util.find_spec("prometheus_client") is None:
+        missing.append("prometheus-client>=0.21,<1")
+    if importlib.util.find_spec("matplotlib") is None:
+        missing.append("matplotlib>=3.9,<4")
+    if not missing:
         return
-    print(f"Installing prometheus-client for {sys.executable}...", flush=True)
+    print(f"Installing monitoring dependencies for {sys.executable}...", flush=True)
     try:
         subprocess.run(
-            [sys.executable, "-m", "pip", "install", "prometheus-client>=0.21,<1"],
+            [sys.executable, "-m", "pip", "install", *missing],
             cwd=HERE, check=True,
         )
     except (OSError, subprocess.CalledProcessError) as error:
         raise SystemExit(
-            "Could not install prometheus-client into the Python used by share-chat. "
-            f"Run: \"{sys.executable}\" -m pip install prometheus-client"
+            "Could not install the monitoring dependencies into the Python used by share-chat. "
+            f"Run: \"{sys.executable}\" -m pip install " + " ".join(missing)
         ) from error
 
 
@@ -68,7 +73,7 @@ def main():
     if not CLOUDFLARED.exists():
         raise SystemExit("Missing .tools\\cloudflared.exe. Run install-cloudflared.cmd first.")
 
-    ensure_metrics_dependency()
+    ensure_monitoring_dependencies()
     share_key = secrets.token_urlsafe(16)
     metrics_key = secrets.token_urlsafe(32)
     HERE.joinpath(".tools").mkdir(parents=True, exist_ok=True)
