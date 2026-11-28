@@ -12,7 +12,7 @@
     "telemetry_period_seconds": 10,
     "cooldown_seconds": 120,
     "guardian_max_age_seconds": 30,
-    "guardian_key": "",
+    "guardian_key": "QwenFridgeDemo-2026!",
     "fridge_key": "",
     "fridge_id": "fridge-01",
     "state_db_path": ".tools/emergency_state.sqlite3",
