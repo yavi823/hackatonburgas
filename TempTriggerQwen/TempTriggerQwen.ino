@@ -211,7 +211,6 @@ static void log_temperatures(const float *temps_c, size_t count, bool armed) {
   }
 }
 
-static void process_temperature_reading() {
 static void process_guardian_sample() {
   float temps_c[TEMP_SENSOR_COUNT] = {0.0f};
   if (!temp_sensor_read_all_c(temps_c, TEMP_SENSOR_COUNT)) {
@@ -273,9 +272,6 @@ static void maintain_emergency_stream() {
     emergency_stream_connect(TUNNEL_HOST, GUARDIAN_API_KEY);
   }
 
-  if (fired) {
-    Serial.println("Both sensors reached temperature threshold. Sending prompt to Qwen...");
-    dispatch_threshold_prompt();
   const bool connected = emergency_stream_connected();
   if (connected && !g_was_stream_connected) {
     Serial.println("Connected to server command stream; sending a fresh snapshot when alert is active.");

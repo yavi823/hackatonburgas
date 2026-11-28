@@ -1,13 +1,12 @@
 #include "emergency_stream.h"
+#include "SHA1.h"
 
 #include <Arduino.h>
 #include <WiFiClientSecure.h>
 #include <esp_system.h>
-#include <mbedtls/base64.h>
-#include <mbedtls/sha1.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <strings.h>
 
 static const size_t RX_CAPACITY = 8192;
@@ -17,249 +16,219 @@ static uint8_t g_rx[RX_CAPACITY];
 static size_t g_rx_used = 0;
 static uint32_t g_last_ping_ms = 0;
 
+// ── Minimal base64 encoder (no external library needed) ───────────────────────
+static const char B64_CHARS[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static size_t b64_encode(const uint8_t *src, size_t src_len, char *dst, size_t dst_cap) {
+    size_t out = 0;
+    for (size_t i = 0; i < src_len; i += 3) {
+        uint8_t a = src[i];
+        uint8_t b = (i+1 < src_len) ? src[i+1] : 0;
+        uint8_t c = (i+2 < src_len) ? src[i+2] : 0;
+        uint32_t triple = ((uint32_t)a << 16) | ((uint32_t)b << 8) | c;
+        if (out + 4 >= dst_cap) return 0;  // buffer too small
+        dst[out++] = B64_CHARS[(triple >> 18) & 0x3F];
+        dst[out++] = B64_CHARS[(triple >> 12) & 0x3F];
+        dst[out++] = (i+1 < src_len) ? B64_CHARS[(triple >> 6) & 0x3F] : '=';
+        dst[out++] = (i+2 < src_len) ? B64_CHARS[triple & 0x3F] : '=';
+    }
+    dst[out] = '\0';
+    return out;
+}
+// ─────────────────────────────────────────────────────────────────────────────
+
 static char *find_header_ci(char *text, const char *header) {
-  const size_t length = strlen(header);
-  for (char *cursor = text; *cursor; ++cursor) {
-    if (strncasecmp(cursor, header, length) == 0) return cursor;
-  }
-  return nullptr;
+    size_t len = strlen(header);
+    for (char *c = text; *c; ++c) {
+        if (strncasecmp(c, header, len) == 0) return c;
+    }
+    return nullptr;
 }
 
 static bool write_all(const uint8_t *data, size_t length) {
-  size_t sent = 0;
-  while (sent < length) {
-    const size_t count = g_stream.write(data + sent, length - sent);
-    if (count == 0) return false;
-    sent += count;
-  }
-  return true;
+    size_t sent = 0;
+    while (sent < length) {
+        size_t cnt = g_stream.write(data + sent, length - sent);
+        if (cnt == 0) return false;
+        sent += cnt;
+    }
+    return true;
 }
 
 static bool send_frame(uint8_t opcode, const uint8_t *payload, size_t length) {
-  if (!g_stream.connected() || length > TX_CAPACITY) return false;
-  uint8_t header[14];
-  size_t header_length = 0;
-  header[header_length++] = (uint8_t)(0x80 | (opcode & 0x0F));
-  if (length < 126) {
-    header[header_length++] = (uint8_t)(0x80 | length);
-  } else if (length <= 0xFFFF) {
-    header[header_length++] = 0x80 | 126;
-    header[header_length++] = (uint8_t)(length >> 8);
-    header[header_length++] = (uint8_t)length;
-  } else {
-    header[header_length++] = 0x80 | 127;
-    for (int shift = 56; shift >= 0; shift -= 8) {
-      header[header_length++] = (uint8_t)(((uint64_t)length) >> shift);
+    if (!g_stream.connected() || length > TX_CAPACITY) return false;
+    uint8_t header[14];
+    size_t hl = 0;
+    header[hl++] = 0x80 | (opcode & 0x0F);
+    if (length < 126) {
+        header[hl++] = 0x80 | length;
+    } else if (length <= 0xFFFF) {
+        header[hl++] = 0x80 | 126;
+        header[hl++] = (length >> 8) & 0xFF;
+        header[hl++] = length & 0xFF;
+    } else {
+        header[hl++] = 0x80 | 127;
+        for (int s = 56; s >= 0; s -= 8) header[hl++] = (length >> s) & 0xFF;
     }
-  }
-  const uint32_t random_mask = esp_random();
-  uint8_t mask[4] = {
-    (uint8_t)(random_mask >> 24), (uint8_t)(random_mask >> 16),
-    (uint8_t)(random_mask >> 8), (uint8_t)random_mask
-  };
-  memcpy(header + header_length, mask, sizeof(mask));
-  header_length += sizeof(mask);
-  if (!write_all(header, header_length)) return false;
-
-  uint8_t chunk[256];
-  size_t offset = 0;
-  while (offset < length) {
-    const size_t count = (length - offset > sizeof(chunk)) ? sizeof(chunk) : length - offset;
-    for (size_t index = 0; index < count; ++index) {
-      chunk[index] = payload[offset + index] ^ mask[(offset + index) & 3];
+    uint32_t maskv = esp_random();
+    uint8_t mask[4] = {(uint8_t)(maskv >> 24), (uint8_t)(maskv >> 16), (uint8_t)(maskv >> 8), (uint8_t)maskv};
+    memcpy(header + hl, mask, 4);
+    hl += 4;
+    if (!write_all(header, hl)) return false;
+    size_t offset = 0;
+    uint8_t chunk[256];
+    while (offset < length) {
+        size_t cnt = (length - offset > sizeof(chunk)) ? sizeof(chunk) : (length - offset);
+        for (size_t i = 0; i < cnt; ++i) chunk[i] = payload[offset + i] ^ mask[(offset + i) & 3];
+        if (!write_all(chunk, cnt)) return false;
+        offset += cnt;
     }
-    if (!write_all(chunk, count)) return false;
-    offset += count;
-  }
-  return true;
+    return true;
 }
 
 static bool wait_for_headers(char *headers, size_t capacity) {
-  size_t used = 0;
-  const uint32_t start = millis();
-  while (g_stream.connected() && (uint32_t)(millis() - start) < 10000 && used + 1 < capacity) {
-    if (!g_stream.available()) {
-      delay(1);
-      continue;
+    size_t used = 0;
+    uint32_t start = millis();
+    while (g_stream.connected() && (millis() - start) < 10000 && used + 1 < capacity) {
+        if (!g_stream.available()) { delay(1); continue; }
+        int v = g_stream.read();
+        if (v < 0) continue;
+        headers[used++] = (char)v;
+        headers[used] = '\0';
+        if (used >= 4 && memcmp(headers + used - 4, "\r\n\r\n", 4) == 0) return true;
     }
-    const int value = g_stream.read();
-    if (value < 0) continue;
-    headers[used++] = (char)value;
-    headers[used] = '\0';
-    if (used >= 4 && memcmp(headers + used - 4, "\r\n\r\n", 4) == 0) return true;
-  }
-  return false;
+    return false;
 }
 
 bool emergency_stream_connect(const char *host, const char *bearer_token) {
-  if (!host || !host[0] || !bearer_token || !bearer_token[0] ||
-      strstr(host, "://") || strchr(host, '/') || strchr(host, '#') ||
-      strchr(host, '\r') || strchr(host, '\n') ||
-      strchr(bearer_token, '\r') || strchr(bearer_token, '\n')) return false;
-  emergency_stream_disconnect();
-  g_stream.setHandshakeTimeout(8);
-  g_stream.setTimeout(10);
-  g_stream.useBuiltinCACertBundle();  // Validate Cloudflare's TLS certificate.
-  if (!g_stream.connect(host, 443)) {
-    Serial.println("[Emergency WSS] TLS connection failed.");
-    return false;
-  }
+    if (!host || !*host || !bearer_token || !*bearer_token) return false;
+    if (strstr(host, "://") || strchr(host, '/') || strchr(host, '#') || strchr(host, '\r') || strchr(host, '\n')) return false;
+    if (strchr(bearer_token, '\r') || strchr(bearer_token, '\n')) return false;
 
-  uint8_t nonce[16];
-  char client_key[32];
-  esp_fill_random(nonce, sizeof(nonce));
-  size_t client_key_length = 0;
-  if (mbedtls_base64_encode((uint8_t *)client_key, sizeof(client_key), &client_key_length,
-                            nonce, sizeof(nonce)) != 0 || client_key_length >= sizeof(client_key)) {
     emergency_stream_disconnect();
-    return false;
-  }
-  client_key[client_key_length] = '\0';
-  g_stream.printf(
-      "GET /api/emergency/stream HTTP/1.1\r\n"
-      "Host: %s\r\n"
-      "Upgrade: websocket\r\n"
-      "Connection: Upgrade\r\n"
-      "Sec-WebSocket-Key: %s\r\n"
-      "Sec-WebSocket-Version: 13\r\n"
-      "Authorization: Bearer %s\r\n"
-      "User-Agent: QwenEmergencyESP32\r\n\r\n",
-      host, client_key, bearer_token);
+    g_stream.setHandshakeTimeout(8);
+    g_stream.setTimeout(10);
+    g_stream.useBuiltinCACertBundle();
+    if (!g_stream.connect(host, 443)) {
+        Serial.println("[Emergency WSS] TLS connection failed.");
+        return false;
+    }
 
-  char headers[2048];
-  if (!wait_for_headers(headers, sizeof(headers)) || strncmp(headers, "HTTP/1.1 101", 12) != 0 ||
-      (headers[12] != ' ' && headers[12] != '\r')) {
-    Serial.println("[Emergency WSS] Upgrade rejected or timed out; check host/key/server logs.");
-    emergency_stream_disconnect();
-    return false;
-  }
-  char *accept_header = find_header_ci(headers, "Sec-WebSocket-Accept:");
-  if (!accept_header) {
-    Serial.println("[Emergency WSS] Server response omitted Sec-WebSocket-Accept.");
-    emergency_stream_disconnect();
-    return false;
-  }
-  accept_header += strlen("Sec-WebSocket-Accept:");
-  while (*accept_header == ' ' || *accept_header == '\t') ++accept_header;
-  char *accept_end = strstr(accept_header, "\r\n");
-  if (!accept_end) {
-    emergency_stream_disconnect();
-    return false;
-  }
-  *accept_end = '\0';
+    // Generate Sec-WebSocket-Key: base64(random 16 bytes)
+    uint8_t nonce[16];
+    char client_key[32];
+    esp_fill_random(nonce, sizeof(nonce));
+    size_t key_len = b64_encode(nonce, sizeof(nonce), client_key, sizeof(client_key));
+    if (key_len == 0) { emergency_stream_disconnect(); return false; }
 
-  char challenge[96];
-  const int challenge_size = snprintf(challenge, sizeof(challenge),
-      "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", client_key);
-  uint8_t digest[20];
-  char expected_accept[32];
-  size_t expected_length = 0;
-  if (challenge_size <= 0 || (size_t)challenge_size >= sizeof(challenge) ||
-      mbedtls_sha1((const uint8_t *)challenge, (size_t)challenge_size, digest) != 0 ||
-      mbedtls_base64_encode((uint8_t *)expected_accept, sizeof(expected_accept), &expected_length,
-                            digest, sizeof(digest)) != 0 || expected_length >= sizeof(expected_accept)) {
-    emergency_stream_disconnect();
-    return false;
-  }
-  expected_accept[expected_length] = '\0';
-  if (strcmp(accept_header, expected_accept) != 0) {
-    Serial.println("[Emergency WSS] WebSocket handshake verification failed.");
-    emergency_stream_disconnect();
-    return false;
-  }
+    g_stream.printf(
+        "GET /api/emergency/stream HTTP/1.1\r\n"
+        "Host: %s\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        "Sec-WebSocket-Key: %s\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        "Authorization: Bearer %s\r\n"
+        "User-Agent: QwenEmergencyESP32\r\n\r\n",
+        host, client_key, bearer_token);
 
-  g_rx_used = 0;
-  g_last_ping_ms = millis();
-  Serial.println("[Emergency WSS] Authenticated command stream connected.");
-  return true;
+    char headers[2048];
+    if (!wait_for_headers(headers, sizeof(headers)) || strncmp(headers, "HTTP/1.1 101", 12) != 0) {
+        Serial.println("[Emergency WSS] Upgrade rejected or timed out.");
+        emergency_stream_disconnect();
+        return false;
+    }
+
+    char *accept = find_header_ci(headers, "Sec-WebSocket-Accept:");
+    if (!accept) {
+        Serial.println("[Emergency WSS] No Sec-WebSocket-Accept header.");
+        emergency_stream_disconnect();
+        return false;
+    }
+    accept += strlen("Sec-WebSocket-Accept:");
+    while (*accept == ' ' || *accept == '\t') ++accept;
+    char *end = strstr(accept, "\r\n");
+    if (!end) { emergency_stream_disconnect(); return false; }
+    *end = '\0';
+
+    // Compute expected accept: base64(SHA1(client_key + WS GUID))
+    char challenge[96];
+    int chlen = snprintf(challenge, sizeof(challenge), "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", client_key);
+    if (chlen <= 0 || (size_t)chlen >= sizeof(challenge)) { emergency_stream_disconnect(); return false; }
+
+    uint8_t digest[20];
+    SHA1.begin();
+    SHA1.write((const uint8_t *)challenge, (size_t)chlen);
+    SHA1.result(digest);
+
+    char expected[32];
+    size_t exp_len = b64_encode(digest, sizeof(digest), expected, sizeof(expected));
+    if (exp_len == 0) { emergency_stream_disconnect(); return false; }
+
+    if (strcmp(accept, expected) != 0) {
+        Serial.println("[Emergency WSS] Handshake verification failed.");
+        emergency_stream_disconnect();
+        return false;
+    }
+
+    g_rx_used = 0;
+    g_last_ping_ms = millis();
+    Serial.println("[Emergency WSS] Connected.");
+    return true;
 }
 
 void emergency_stream_disconnect(void) {
-  g_stream.stop();
-  g_rx_used = 0;
+    g_stream.stop();
+    g_rx_used = 0;
 }
 
-bool emergency_stream_connected(void) {
-  return g_stream.connected();
-}
+bool emergency_stream_connected(void) { return g_stream.connected(); }
 
 bool emergency_stream_send_json(const char *json) {
-  if (!json) return false;
-  const size_t length = strlen(json);
-  return send_frame(0x1, (const uint8_t *)json, length);
+    if (!json) return false;
+    size_t len = strlen(json);
+    return send_frame(0x1, (const uint8_t *)json, len);
 }
 
 static void consume_rx(size_t count) {
-  if (count >= g_rx_used) {
-    g_rx_used = 0;
-    return;
-  }
-  memmove(g_rx, g_rx + count, g_rx_used - count);
-  g_rx_used -= count;
+    if (count >= g_rx_used) { g_rx_used = 0; return; }
+    memmove(g_rx, g_rx + count, g_rx_used - count);
+    g_rx_used -= count;
 }
 
 void emergency_stream_poll(emergency_stream_message_fn on_message) {
-  if (!g_stream.connected()) return;
-  const int available = g_stream.available();
-  if (available > 0) {
-    const size_t room = sizeof(g_rx) - g_rx_used;
-    if (room == 0) {
-      Serial.println("[Emergency WSS] Incoming frame buffer full; closing stream.");
-      emergency_stream_disconnect();
-      return;
+    if (!g_stream.connected()) return;
+    int avail = g_stream.available();
+    if (avail > 0) {
+        size_t room = sizeof(g_rx) - g_rx_used;
+        if (room == 0) { Serial.println("[Emergency WSS] Buffer overflow"); emergency_stream_disconnect(); return; }
+        size_t cnt = (size_t)avail < room ? (size_t)avail : room;
+        int r = g_stream.read(g_rx + g_rx_used, cnt);
+        if (r > 0) g_rx_used += (size_t)r;
     }
-    const size_t count = (size_t)available < room ? (size_t)available : room;
-    const int received = g_stream.read(g_rx + g_rx_used, count);
-    if (received > 0) g_rx_used += (size_t)received;
-  }
-
-  while (g_rx_used >= 2) {
-    const uint8_t first = g_rx[0];
-    const uint8_t second = g_rx[1];
-    const uint8_t opcode = first & 0x0F;
-    const bool masked = (second & 0x80) != 0;
-    uint64_t length = second & 0x7F;
-    size_t offset = 2;
-    if ((first & 0x70) || !(first & 0x80)) {
-      emergency_stream_disconnect();
-      return;
+    while (g_rx_used >= 2) {
+        uint8_t first  = g_rx[0];
+        uint8_t second = g_rx[1];
+        uint8_t opcode = first & 0x0F;
+        bool    masked = (second & 0x80) != 0;
+        uint64_t len   = second & 0x7F;
+        size_t offset  = 2;
+        if ((first & 0x70) || !(first & 0x80)) { emergency_stream_disconnect(); return; }
+        if      (len == 126) { if (g_rx_used < 4)  return; len = ((uint16_t)g_rx[2] << 8) | g_rx[3]; offset = 4; }
+        else if (len == 127) { if (g_rx_used < 10) return; len = 0; for (int i=2;i<10;++i) len=(len<<8)|g_rx[i]; offset=10; }
+        if (masked || len > sizeof(g_rx) - 14 || (opcode >= 0x8 && len > 125)) { emergency_stream_disconnect(); return; }
+        if (g_rx_used < offset + (size_t)len) return;
+        if (opcode == 0x1 && on_message) {
+            g_rx[offset + len] = '\0';
+            on_message((const char *)(g_rx + offset), (size_t)len);
+        } else if (opcode == 0x9) {
+            if (!send_frame(0xA, g_rx + offset, (size_t)len)) { emergency_stream_disconnect(); return; }
+        } else if (opcode == 0x8) { emergency_stream_disconnect(); return; }
+        else if (opcode != 0xA) { emergency_stream_disconnect(); return; }
+        consume_rx(offset + (size_t)len);
     }
-    if (length == 126) {
-      if (g_rx_used < 4) return;
-      length = ((uint16_t)g_rx[2] << 8) | g_rx[3];
-      offset = 4;
-    } else if (length == 127) {
-      if (g_rx_used < 10) return;
-      length = 0;
-      for (size_t i = 2; i < 10; ++i) length = (length << 8) | g_rx[i];
-      offset = 10;
+    if (millis() - g_last_ping_ms >= 25000) {
+        if (!send_frame(0x9, nullptr, 0)) emergency_stream_disconnect();
+        g_last_ping_ms = millis();
     }
-    if (masked || length > sizeof(g_rx) - 14 || (opcode >= 0x8 && length > 125)) {
-      Serial.println("[Emergency WSS] Invalid or oversized server frame.");
-      emergency_stream_disconnect();
-      return;
-    }
-    if (g_rx_used < offset + (size_t)length) return;
-    if (opcode == 0x1 && on_message) {
-      g_rx[offset + length] = '\0';
-      on_message((const char *)(g_rx + offset), (size_t)length);
-    } else if (opcode == 0x9) {
-      if (!send_frame(0xA, g_rx + offset, (size_t)length)) {
-        emergency_stream_disconnect();
-        return;
-      }
-    } else if (opcode == 0x8) {
-      emergency_stream_disconnect();
-      return;
-    } else if (opcode != 0xA) {
-      emergency_stream_disconnect();
-      return;
-    }
-    consume_rx(offset + (size_t)length);
-  }
-
-  if ((uint32_t)(millis() - g_last_ping_ms) >= 25000) {
-    if (!send_frame(0x9, nullptr, 0)) emergency_stream_disconnect();
-    g_last_ping_ms = millis();
-  }
 }
