@@ -110,7 +110,7 @@ class FridgeEpisodeMonitor:
         return png_path, svg_path
 
     @staticmethod
-    def send_episode_email(config, episode_id, outcome, started_at, ended_at, png_path,
+    def send_episode_email(config, episode_id, started_at, ended_at, png_path,
                            samples=(), threshold_c=30.0):
         if not config.get("enabled"):
             return False, "email report disabled"
@@ -123,14 +123,6 @@ class FridgeEpisodeMonitor:
         if not all((recipient, sender, smtp_user, smtp_password, host)):
             return False, "email report settings are incomplete"
 
-        outcome_labels = {
-            "recovered": "Temperature recovered",
-            "closed_after_recovery": "Temperature recovered",
-            "not_recovered": "Recovery not confirmed",
-            # Retain readable handling for episode journals created by older versions.
-            "expired_unrecovered": "Recovery not confirmed",
-        }
-        result_label = outcome_labels.get(outcome, "Monitoring finished")
         peak_temperature = max(
             (float(sample["guardian_max"]) for sample in samples
              if isinstance(sample, dict) and isinstance(sample.get("guardian_max"), (int, float))),
@@ -151,12 +143,11 @@ class FridgeEpisodeMonitor:
         peak_label = "No guardian readings recorded" if peak_temperature is None else f"{peak_temperature:.2f} °C"
 
         message = EmailMessage()
-        message["Subject"] = f"FRIDGE EMERGENCY ALERT: {result_label} (peak {peak_label})"
+        message["Subject"] = f"FRIDGE EMERGENCY ALERT: peak guardian temperature {peak_label}"
         message["From"] = sender
         message["To"] = recipient
         message.set_content(
             "FRIDGE TEMPERATURE EMERGENCY REPORT\n\n"
-            f"Result: {result_label}\n"
             f"Alarm threshold: {threshold_c:.1f} °C\n"
             f"Highest guardian reading: {peak_label}\n"
             f"Monitoring period: {duration_label} (includes the recovery watch period)\n"
@@ -169,7 +160,7 @@ class FridgeEpisodeMonitor:
             "<html><body style=\"margin:0;background:#f3f5f8;font-family:Arial,sans-serif;color:#17212f\">"
             "<div style=\"max-width:760px;margin:24px auto;padding:24px;background:#fff;border:1px solid #dce2ea;border-radius:12px\">"
             "<p style=\"margin:0 0 8px;color:#b42318;font-weight:bold;letter-spacing:.04em\">&#9888; FRIDGE TEMPERATURE ALERT</p>"
-            f"<h1 style=\"margin:0 0 20px;font-size:24px\">{result_label}</h1>"
+            "<h1 style=\"margin:0 0 20px;font-size:24px\">Temperature alarm report</h1>"
             "<table style=\"width:100%;border-collapse:collapse;margin-bottom:20px\">"
             f"<tr><td style=\"padding:9px;border-bottom:1px solid #e7ebf0\">Alarm threshold</td><td style=\"padding:9px;border-bottom:1px solid #e7ebf0;font-weight:bold\">{threshold_c:.1f} &deg;C</td></tr>"
             f"<tr><td style=\"padding:9px;border-bottom:1px solid #e7ebf0\">Highest guardian reading</td><td style=\"padding:9px;border-bottom:1px solid #e7ebf0;font-weight:bold;color:#b42318\">{peak_label}</td></tr>"

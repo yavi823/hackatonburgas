@@ -410,16 +410,16 @@ class EmergencyCoordinator:
             return
         threading.Thread(
             target=self._send_episode_email,
-            args=(email_config, episode_id, outcome, started_at, ended_at, png_path,
+            args=(email_config, episode_id, started_at, ended_at, png_path,
                   list(self.episode_samples), self.threshold),
             name=f"episode-email-{episode_id}", daemon=True,
         ).start()
 
-    def _send_episode_email(self, config, episode_id, outcome, started_at, ended_at, png_path,
+    def _send_episode_email(self, config, episode_id, started_at, ended_at, png_path,
                             samples, threshold_c):
         try:
             sent, detail = self.monitor.send_episode_email(
-                config, episode_id, outcome, started_at, ended_at, png_path,
+                config, episode_id, started_at, ended_at, png_path,
                 samples=samples, threshold_c=threshold_c)
             if sent:
                 self.monitor.record(episode_id, "episode_email_sent", recipient=detail)
