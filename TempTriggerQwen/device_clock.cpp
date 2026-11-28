@@ -2,13 +2,14 @@
 
 #include <time.h>
 
-bool device_clock_format_utc(char *out, size_t capacity) {
-  if (!out || capacity < 21) return false;
+bool device_clock_format_local(char *out, size_t capacity) {
+  if (!out || capacity < 25) return false;
   out[0] = '\0';
   const time_t now = time(nullptr);
   // Reject the default epoch and obviously unsynchronized clocks.
   if (now < 1700000000) return false;
-  struct tm utc = {};
-  if (gmtime_r(&now, &utc) == nullptr) return false;
-  return strftime(out, capacity, "%Y-%m-%dT%H:%M:%SZ", &utc) == 20;
+  struct tm local = {};
+  if (localtime_r(&now, &local) == nullptr) return false;
+  // Include the numeric local offset (+0200 in EET, +0300 in EEST).
+  return strftime(out, capacity, "%Y-%m-%dT%H:%M:%S%z", &local) == 24;
 }

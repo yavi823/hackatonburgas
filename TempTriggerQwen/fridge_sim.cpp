@@ -153,11 +153,11 @@ void fridge_print_status(const fridge_state_t *fridge) {
   if (fridge == nullptr) {
     return;
   }
-  char timestamp[24];
-  if (device_clock_format_utc(timestamp, sizeof(timestamp))) {
-    Serial.printf("[FRIDGE STATUS UTC=%s] ", timestamp);
+  char timestamp[32];
+  if (device_clock_format_local(timestamp, sizeof(timestamp))) {
+    Serial.printf("[FRIDGE STATUS BG=%s] ", timestamp);
   } else {
-    Serial.printf("[FRIDGE STATUS UTC=unsynced uptime=%lums] ", (unsigned long)millis());
+    Serial.printf("[FRIDGE STATUS BG=unsynced uptime=%lums] ", (unsigned long)millis());
   }
   Serial.printf("Fridge [%s] | Temp: %.2f C -> Target: %.2f C | Cooler:%s Defrost:%s Fan:%s Door:%s Shutdown:%s\n",
                 fridge_mode_name(fridge->mode),

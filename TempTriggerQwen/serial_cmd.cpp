@@ -21,7 +21,7 @@ typedef struct {
   char command_id[40];
   char result[24];
   char detail[128];
-  char timestamp_utc[24];
+  char timestamp_local[32];
   uint32_t uptime_ms;
 } command_event_t;
 
@@ -72,17 +72,17 @@ void serial_cmd_log_event(const char *command_id, const char *result, const char
   snprintf(event->result, sizeof(event->result), "%s", result);
   snprintf(event->detail, sizeof(event->detail), "%s", detail);
   event->uptime_ms = millis();
-  if (!device_clock_format_utc(event->timestamp_utc, sizeof(event->timestamp_utc))) {
-    event->timestamp_utc[0] = '\0';
+  if (!device_clock_format_local(event->timestamp_local, sizeof(event->timestamp_local))) {
+    event->timestamp_local[0] = '\0';
   }
 
   // Keep fridge actions visually distinct from status and Wi-Fi diagnostics.
-  if (event->timestamp_utc[0]) {
-    Serial.printf("[FRIDGE EVENT #%04lu UTC=%s uptime=%lums] %-16s | %-9s | ",
-                  (unsigned long)event->id, event->timestamp_utc,
+  if (event->timestamp_local[0]) {
+    Serial.printf("[FRIDGE EVENT #%04lu BG=%s uptime=%lums] %-16s | %-9s | ",
+                  (unsigned long)event->id, event->timestamp_local,
                   (unsigned long)event->uptime_ms, event->command_id, event->result);
   } else {
-    Serial.printf("[FRIDGE EVENT #%04lu UTC=unsynced uptime=%lums] %-16s | %-9s | ",
+    Serial.printf("[FRIDGE EVENT #%04lu BG=unsynced uptime=%lums] %-16s | %-9s | ",
                   (unsigned long)event->id, (unsigned long)event->uptime_ms,
                   event->command_id, event->result);
   }
@@ -108,7 +108,7 @@ uint32_t serial_cmd_copy_events_json(uint32_t after_id, char *out, size_t capaci
                      (unsigned long)event->id);
     if (n < 0 || (size_t)n >= sizeof(item)) break;
     item_used = (size_t)n;
-    if (!append_json_string(item, sizeof(item), &item_used, event->timestamp_utc) ||
+    if (!append_json_string(item, sizeof(item), &item_used, event->timestamp_local) ||
         item_used + 32 >= sizeof(item)) break;
     n = snprintf(item + item_used, sizeof(item) - item_used,
                  ",\"uptime_ms\":%lu,\"command_id\":", (unsigned long)event->uptime_ms);

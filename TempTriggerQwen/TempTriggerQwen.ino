@@ -57,11 +57,11 @@ static void connect_wifi_nonblocking() {
 }
 
 static void print_guardian_readings(const float *temps_c, float maximum_c) {
-  char timestamp[24];
-  if (device_clock_format_utc(timestamp, sizeof(timestamp))) {
-    Serial.printf("[TEMP SCAN UTC=%s] ", timestamp);
+  char timestamp[32];
+  if (device_clock_format_local(timestamp, sizeof(timestamp))) {
+    Serial.printf("[TEMP SCAN BG=%s] ", timestamp);
   } else {
-    Serial.printf("[TEMP SCAN UTC=unsynced uptime=%lums] ", (unsigned long)millis());
+    Serial.printf("[TEMP SCAN BG=unsynced uptime=%lums] ", (unsigned long)millis());
   }
   for (size_t i = 0; i < TEMP_SENSOR_COUNT; ++i) {
     Serial.printf("Guardian sensor %u: %.2f C%s", (unsigned)(i + 1), temps_c[i],
@@ -76,14 +76,14 @@ static bool send_combined_telemetry(const float *temps_c, float guardian_temp_c)
 
   uint32_t latest_event_id = g_last_event_id_sent;
   serial_cmd_copy_events_json(g_last_event_id_sent, g_events_json, sizeof(g_events_json), &latest_event_id);
-  char device_utc[24];
-  if (!device_clock_format_utc(device_utc, sizeof(device_utc))) device_utc[0] = '\0';
+  char device_local_time[32];
+  if (!device_clock_format_local(device_local_time, sizeof(device_local_time))) device_local_time[0] = '\0';
 
   size_t used = (size_t)snprintf(g_telemetry_body, sizeof(g_telemetry_body),
       "{\"type\":\"telemetry\",\"data\":{\"guardian_id\":\"%s\",\"fridge_id\":\"%s\",\"boot_id\":\"%s\","
       "\"seq\":%lu,\"device_time\":\"%s\",\"uptime_ms\":%lu,"
       "\"temperature_c\":%.2f,\"sensors_c\":[",
-      GUARDIAN_ID, FRIDGE_ID, g_boot_id, (unsigned long)++g_sequence, device_utc,
+      GUARDIAN_ID, FRIDGE_ID, g_boot_id, (unsigned long)++g_sequence, device_local_time,
       (unsigned long)millis(), guardian_temp_c);
   for (size_t i = 0; i < TEMP_SENSOR_COUNT && used < sizeof(g_telemetry_body); ++i) {
     const int n = snprintf(g_telemetry_body + used, sizeof(g_telemetry_body) - used,
@@ -311,7 +311,7 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   // ESP32 time is synchronized over NTP when network access is available.
   // Serial output and payloads retain uptime_ms until the first successful sync.
-  configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
+  configTzTime("EET-2EEST,M3.5.0/3,M10.5.0/4", "pool.ntp.org", "time.cloudflare.com");
   g_last_wifi_attempt_ms = millis();
   Serial.println("Emergency WSS command stream will connect after Wi-Fi is ready.");
   g_preferences.begin("fridge-agent", false);

@@ -3,8 +3,8 @@
 
 #include <stddef.h>
 
-// UTC is supplied by the ESP32 system clock after NTP synchronization.
+// NTP synchronizes the ESP32 system clock; the configured timezone formats Bulgarian local time.
 // Returns false until the system clock has a plausible synchronized epoch.
-bool device_clock_format_utc(char *out, size_t capacity);
+bool device_clock_format_local(char *out, size_t capacity);
 
 #endif  // DEVICE_CLOCK_H
