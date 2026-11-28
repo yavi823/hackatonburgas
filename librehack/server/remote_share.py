@@ -34,7 +34,15 @@ def wait_local_server(local_server, timeout=600):
                 if response.status == 200:
                     print("Local chat is ready.", flush=True)
                     return
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError, OSError):
+            # A stale listener may accept then immediately close the probe.
+            # Keep checking our child so its startup/bind error is reported
+            # instead of leaking http.client.RemoteDisconnected to the user.
+            if local_server.poll() is not None:
+                raise SystemExit(
+                    "Local chat exited before becoming ready. Port 8765 may be held by an older server; "
+                    "check it with: netstat -ano | findstr :8765"
+                )
             time.sleep(2)
     raise SystemExit("Local chat did not start. Check Docker with: docker compose logs -f vllm")
 
