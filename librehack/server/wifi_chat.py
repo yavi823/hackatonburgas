@@ -243,8 +243,13 @@ def main():
         protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt, *args):
+            # Prometheus scrapes every few seconds; hiding them keeps the live
+            # emergency decision transcript visible during demonstrations.
+            request_line = fmt % args
+            if request_line.startswith('"GET /metrics '):
+                return
             # Avoid logging prompt or response contents.
-            print(f"{self.client_address[0]} - {fmt % args}")
+            print(f"[HTTP] {self.client_address[0]} {request_line}", flush=True)
 
         def send_json(self, status, payload):
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
