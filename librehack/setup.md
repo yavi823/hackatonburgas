@@ -67,7 +67,7 @@ This path runs only the repository's **simulator**. Catalog IDs map to compiled 
    py -3 init_command_vectors.py
    ```
 
-   This creates `commands.json` (from the checked-in simulator catalogue) and a persistent Chroma index under the ignored `.tools` folder. The small command list is embedded with local feature hashing, so it does not download a neural embedding model. Only the curated command catalogue is indexed; event logs are never indexed.
+   This creates `commands.json` and `playbooks.json` from their checked-in examples, then indexes the command schemas and curated simulator symptom/action playbooks in a persistent Chroma index under the ignored `.tools` folder. The small documents use local feature hashing, so setup does not download an embedding model. Live fridge event logs are never indexed; they are only passed as untrusted, bounded context for each current plan.
 
 2. For the public simulator demo, the example server config and `TempTriggerQwen/config.h` already share the demo guardian key `QwenFridgeDemo-2026!`; emergency mode is enabled. The same-board flow does not require `fridge_key`. For any non-demo deployment, replace the demo key with a private random value in both files. Leave `command_profile` as `ledcontroller_sim_v1` and `dispatch_enabled` as `true`.
 
