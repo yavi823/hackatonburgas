@@ -25,6 +25,9 @@ typedef struct {
 /* Initializes the simulated fridge state at initial_temp_c in IDLE mode. */
 void fridge_init(fridge_state_t *fridge, float initial_temp_c);
 
+/* Simulator-only command: set the current temperature and return to idle. */
+void fridge_service_set_current_temp(fridge_state_t *fridge, float temp_c);
+
 /* Cooler service: sets target temperature and drives cooling subsystem. */
 void fridge_service_set_cooler_target(fridge_state_t *fridge, float target_temp_c);
 

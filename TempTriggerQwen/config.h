@@ -22,6 +22,8 @@ static const char FRIDGE_ID[] = "fridge-01";  // Simulated fridge running on thi
 static const uint8_t TEMP_SENSOR_PIN = 33;          // ESP32 DevKit GPIO 33
 static const size_t TEMP_SENSOR_COUNT = 2;          // Two DS18B20 sensors on the bus
 static const float TEMP_THRESHOLD_C = 30.0f;        // Alert when ANY independent sensor >= 30.0 C
+static const uint8_t TEMP_ALERT_OUTPUT_PIN = 25;    // Follows simulated fridge temp; GPIO25 avoids classic ESP32 UART0 RX on GPIO3.
+static const float FRIDGE_BOOT_TEMP_C = 32.0f;      // Applied by the compiled SET_TEMP simulator command at boot.
 static const uint32_t ALERT_REPORT_INTERVAL_MS = 10000;
 static const uint32_t EPISODE_COOLDOWN_MS = 120000;
 static const uint32_t TEMP_POLL_INTERVAL_MS = 1000; // Poll interval in milliseconds
