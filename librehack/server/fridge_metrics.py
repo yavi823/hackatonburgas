@@ -56,7 +56,7 @@ class FridgeMetrics:
             ["command_id", "stage"], registry=self.registry,
         )
         self.episode_outcomes = Counter(
-            "fridge_emergency_episodes_total", "Completed or expired emergency episodes.",
+            "fridge_emergency_episodes_total", "Emergency episodes recovered or closed without confirmed recovery.",
             ["outcome"], registry=self.registry,
         )
         self.last_report = Gauge(
@@ -105,7 +105,7 @@ class FridgeMetrics:
         self.server_tasks.labels(self._command(command_id), stage).inc()
 
     def record_outcome(self, outcome):
-        outcome = outcome if outcome in {"recovered", "expired_unrecovered"} else "other"
+        outcome = outcome if outcome in {"recovered", "not_recovered"} else "other"
         self.episode_outcomes.labels(outcome).inc()
 
     def render(self):

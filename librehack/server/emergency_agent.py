@@ -10,6 +10,7 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from command_store import CommandVectorStore
 from fridge_metrics import FridgeMetrics
@@ -44,10 +45,12 @@ SCHEMA = {
     "additionalProperties": False,
 }
 
+LOCAL_TIMEZONE = ZoneInfo("Europe/Sofia")
+
 
 def _log(event: str, **fields):
     """Emit one terminal-safe, structured live log line; JSON escapes control characters."""
-    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    timestamp = datetime.now(LOCAL_TIMEZONE).isoformat(timespec="seconds")
     details = json.dumps(fields, ensure_ascii=True, separators=(",", ":"), default=str)
     print(f"[emergency {timestamp}] {event} {details}", flush=True)
 
@@ -347,7 +350,7 @@ class EmergencyCoordinator:
         png_path, svg_path, source, sparkline = self.monitor.render_graph(
             episode_id, self.segment_started_at, now_wall, self.segment_samples,
             self.segment_number, threshold_c=self.threshold)
-        outcome = "recovered" if recovered else "expired_unrecovered"
+        outcome = "recovered" if recovered else "not_recovered"
         self.monitor.record(episode_id, "recovery_graph", segment=self.segment_number,
                             outcome=outcome, source=source, graph_png=str(png_path), graph_svg=str(svg_path))
         print(f"[fridge graph] episode={episode_id} segment={self.segment_number} outcome={outcome} "
@@ -370,10 +373,10 @@ class EmergencyCoordinator:
                 self._finish_segment_locked(time.time(), recovered=False)
             episode_id = self.episode_id
             if self.episode_id:
-                outcome = "expired_unrecovered" if unrecovered_segment or self.segment_number == 0 else "closed_after_recovery"
+                outcome = "not_recovered" if unrecovered_segment or self.segment_number == 0 else "closed_after_recovery"
                 self.monitor.record(self.episode_id, "episode_closed", outcome=outcome)
                 if unrecovered_segment or self.segment_number == 0:
-                    self.metrics.record_outcome("expired_unrecovered")
+                    self.metrics.record_outcome("not_recovered")
                 self._write_final_episode_report(episode_id, outcome)
             self.state = "IDLE"
             self.episode_id = None
@@ -410,14 +413,17 @@ class EmergencyCoordinator:
             return
         threading.Thread(
             target=self._send_episode_email,
-            args=(email_config, episode_id, outcome, started_at, ended_at, png_path, svg_path),
+            args=(email_config, episode_id, started_at, ended_at, png_path,
+                  list(self.episode_samples), self.threshold),
             name=f"episode-email-{episode_id}", daemon=True,
         ).start()
 
-    def _send_episode_email(self, config, episode_id, outcome, started_at, ended_at, png_path, svg_path):
+    def _send_episode_email(self, config, episode_id, started_at, ended_at, png_path,
+                            samples, threshold_c):
         try:
             sent, detail = self.monitor.send_episode_email(
-                config, episode_id, outcome, started_at, ended_at, png_path, svg_path)
+                config, episode_id, started_at, ended_at, png_path,
+                samples=samples, threshold_c=threshold_c)
             if sent:
                 self.monitor.record(episode_id, "episode_email_sent", recipient=detail)
                 _log("episode_email_sent", episode_id=episode_id, recipient=detail)
