@@ -51,6 +51,12 @@ int qwen_chat_send(qwen_client_t *client, const char *chat_id,
 /* Clear the conversation while keeping its ID. */
 int qwen_chat_reset(qwen_client_t *client, const char *chat_id);
 
+/* POST caller-built JSON to an /api/emergency/ route and return raw JSON.
+ * Use a separate client/token for guardian and fridge roles. */
+int qwen_emergency_post_json(qwen_client_t *client, const char *path,
+                             const char *json_body, char *response_out,
+                             size_t response_capacity);
+
 /* Last HTTP status (0 if no request was made) and human-readable error. */
 int qwen_client_last_status(const qwen_client_t *client);
 const char *qwen_client_error(const qwen_client_t *client);

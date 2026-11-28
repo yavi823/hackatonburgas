@@ -2,4 +2,5 @@
 hf-cache/
 __pycache__/
 network_config.json
+commands.json
 private-share-link.txt

@@ -1,29 +1,196 @@
 /*
- * Temperature-triggered Qwen prompt sender for ESP32 DevKit.
- * Reads two DS18B20 sensors sharing the 1-Wire bus on GPIO 33 and sends
- * SAMPLE_PROMPT once each time BOTH sensors reach >= TEMP_THRESHOLD_C
- * (with hysteresis re-arming).
+ * Combined guardian + simulated fridge on one ESP32 DevKit.
+ * Either DS18B20 reaching 30 C starts the episode. Guardian sensor readings,
+ * fridge simulator state, and recent command events are sent together.
  */
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <esp_system.h>
+#include <stdio.h>
+#include <string.h>
+
 #include "config.h"
-#include "llm_client.h"
+#include "emergency_stream.h"
+#include "fridge_indicators.h"
+#include "fridge_sim.h"
+#include "led_array.h"
+#include "serial_cmd.h"
 #include "temp_sensor.h"
-#include "temp_trigger.h"
-#include "wifi_manager.h"
 
-static temp_trigger_t g_temp_trigger;
-static uint32_t g_last_poll_ms = 0;
-static bool g_has_polled = false;
-static bool g_llm_ready = false;
+static const led_descriptor_t LED_DESCRIPTORS[LED_COUNT] = {
+  { LED_GREEN_PIN,  "green (IO12)"  },
+  { LED_YELLOW_PIN, "yellow (IO14)" },
+  { LED_RED_PIN,    "red (IO27)"    },
+  { LED_BLUE_PIN,   "blue (IO26)"   }
+};
 
-static void dispatch_threshold_prompt() {
-  if (!wifi_ensure_connected(WIFI_SSID, WIFI_PASSWORD, WIFI_CONNECT_TIMEOUT_MS)) {
+static fridge_state_t g_fridge;
+static Preferences g_preferences;
+static StaticJsonDocument<2048> g_task_document;
+static char g_boot_id[17];
+static char g_task_body[384];
+static char g_events_json[4096];
+static char g_telemetry_body[4800];
+static uint32_t g_sequence = 0;
+static uint32_t g_last_event_id_sent = 0;
+static uint32_t g_last_sensor_poll_ms = 0;
+static uint32_t g_last_fridge_step_ms = 0;
+static uint32_t g_last_report_ms = 0;
+static uint32_t g_cooldown_started_ms = 0;
+static uint32_t g_last_wifi_attempt_ms = 0;
+static uint32_t g_last_stream_attempt_ms = 0;
+static bool g_was_stream_connected = false;
+static bool g_has_reported = false;
+static bool g_alert_mode = false;
+static bool g_cooling_down = false;
+static bool g_guardian_sample_valid = false;
+
+static void connect_wifi_nonblocking() {
+  if (WiFi.status() == WL_CONNECTED) return;
+  const uint32_t now = millis();
+  if (g_last_wifi_attempt_ms == 0 || (uint32_t)(now - g_last_wifi_attempt_ms) >= 10000) {
+    g_last_wifi_attempt_ms = now;
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    Serial.println("Reconnecting to Wi-Fi...");
+  }
+}
+
+static void print_guardian_readings(const float *temps_c, float maximum_c) {
+  for (size_t i = 0; i < TEMP_SENSOR_COUNT; ++i) {
+    Serial.printf("Guardian sensor %u: %.2f C%s", (unsigned)(i + 1), temps_c[i],
+                  (i + 1 < TEMP_SENSOR_COUNT) ? " | " : " ");
+  }
+  Serial.printf("max %.2f C; threshold %.2f C; episode %s\n",
+                maximum_c, TEMP_THRESHOLD_C, g_alert_mode ? "active" : "idle");
+}
+
+static bool send_combined_telemetry(const float *temps_c, float guardian_temp_c) {
+  if (WiFi.status() != WL_CONNECTED || !emergency_stream_connected()) return false;
+
+  uint32_t latest_event_id = g_last_event_id_sent;
+  serial_cmd_copy_events_json(g_last_event_id_sent, g_events_json, sizeof(g_events_json), &latest_event_id);
+
+  size_t used = (size_t)snprintf(g_telemetry_body, sizeof(g_telemetry_body),
+      "{\"type\":\"telemetry\",\"data\":{\"guardian_id\":\"%s\",\"fridge_id\":\"%s\",\"boot_id\":\"%s\","
+      "\"seq\":%lu,\"temperature_c\":%.2f,\"sensors_c\":[",
+      GUARDIAN_ID, FRIDGE_ID, g_boot_id, (unsigned long)++g_sequence, guardian_temp_c);
+  for (size_t i = 0; i < TEMP_SENSOR_COUNT && used < sizeof(g_telemetry_body); ++i) {
+    const int n = snprintf(g_telemetry_body + used, sizeof(g_telemetry_body) - used,
+                           "%s%.2f", i ? "," : "", temps_c[i]);
+    if (n < 0 || (size_t)n >= sizeof(g_telemetry_body) - used) {
+      Serial.println("Combined sensor JSON exceeded its fixed buffer.");
+      return false;
+    }
+    used += (size_t)n;
+  }
+  const int n = snprintf(g_telemetry_body + used, sizeof(g_telemetry_body) - used,
+      "],\"fridge_temperature_c\":%.2f,\"mode\":\"%s\",\"events\":%s}}",
+      g_fridge.current_temp_c, fridge_mode_name(g_fridge.mode), g_events_json);
+  if (n < 0 || (size_t)n >= sizeof(g_telemetry_body) - used) {
+    Serial.println("Combined telemetry exceeded its fixed buffer.");
+    return false;
+  }
+
+  if (emergency_stream_send_json(g_telemetry_body)) {
+    g_last_event_id_sent = latest_event_id;
+    Serial.printf("Combined report accepted (seq %lu, guardian %.2f C, fridge %.2f C).\n",
+                  (unsigned long)g_sequence, guardian_temp_c, g_fridge.current_temp_c);
+    return true;
+  } else {
+    Serial.println("Combined report could not be queued on the WSS connection.");
+    return false;
+  }
+}
+
+static bool acknowledge_task(const char *task_id, const char *result) {
+  const int length = snprintf(g_task_body, sizeof(g_task_body),
+      "{\"type\":\"ack\",\"fridge_id\":\"%s\",\"task_id\":\"%s\",\"result\":\"%s\"}",
+      FRIDGE_ID, task_id, result);
+  if (length < 0 || (size_t)length >= sizeof(g_task_body)) return false;
+  if (!emergency_stream_send_json(g_task_body)) {
+    Serial.println("Task acknowledgement could not be queued on WSS; it will be redelivered after reconnect.");
+    return false;
+  }
+  return true;
+}
+
+static void execute_received_task(JsonObjectConst task) {
+  const char *task_id = task["task_id"] | "";
+  const char *command_id = task["command_id"] | "";
+  const bool executable = task["executable"] | false;
+  const uint32_t expires_in_ms = task["expires_in_ms"] | 0;
+  if (!task_id[0] || strlen(task_id) >= 32) return;
+  if (!g_guardian_sample_valid || !g_alert_mode || g_cooling_down) {
+    Serial.println("Task skipped because the latest local guardian sample is invalid or below threshold.");
+    acknowledge_task(task_id, "rejected");
     return;
   }
-  if (!g_llm_ready) {
-    g_llm_ready = llm_client_init(TUNNEL_HOST, SHARE_TOKEN, LLM_MAX_TOKENS);
+
+  char last_task_id[32] = {0};
+  g_preferences.getString("last_task_id", last_task_id, sizeof(last_task_id));
+  if (strcmp(last_task_id, task_id) == 0) {
+    Serial.printf("Duplicate task %s skipped.\n", task_id);
+    acknowledge_task(task_id, "duplicate_skipped");
+    return;
   }
-  if (g_llm_ready) {
-    llm_client_send_prompt(SAMPLE_PROMPT);
+  // Persist before running so a lost HTTP acknowledgement cannot run a task twice.
+  if (g_preferences.putString("last_task_id", task_id) == 0) {
+    Serial.println("Could not persist task ID; refusing execution.");
+    acknowledge_task(task_id, "rejected");
+    return;
+  }
+  if (!executable || expires_in_ms == 0 || expires_in_ms > 25000 || !command_id[0]) {
+    acknowledge_task(task_id, "rejected");
+    return;
+  }
+
+  JsonObjectConst parameters = task["parameters"].as<JsonObjectConst>();
+  if (parameters.isNull()) {
+    acknowledge_task(task_id, "rejected");
+    return;
+  }
+  bool has_target = false;
+  float target_c = 0.0f;
+  if (parameters.containsKey("target_c")) {
+    if (parameters.size() != 1 || !parameters["target_c"].is<float>()) {
+      acknowledge_task(task_id, "rejected");
+      return;
+    }
+    target_c = parameters["target_c"].as<float>();
+    has_target = true;
+  } else if (parameters.size() != 0) {
+    acknowledge_task(task_id, "rejected");
+    return;
+  }
+
+  const bool executed = serial_cmd_execute_remote(command_id, has_target, target_c);
+  Serial.printf("Emergency task %s: %s (%s).\n", task_id,
+                executed ? "executed" : "rejected", command_id);
+  acknowledge_task(task_id, executed ? "executed" : "rejected");
+}
+
+static void on_emergency_stream_message(const char *message, size_t length) {
+  g_task_document.clear();
+  const DeserializationError error = deserializeJson(g_task_document, message, length);
+  if (error) {
+    Serial.printf("Could not parse WSS message: %s\n", error.c_str());
+    return;
+  }
+  const char *type = g_task_document["type"] | "";
+  if (strcmp(type, "task") == 0) {
+    JsonObjectConst task = g_task_document["task"].as<JsonObjectConst>();
+    if (!task.isNull()) execute_received_task(task);
+  } else if (strcmp(type, "connected") == 0) {
+    Serial.println("Emergency command stream ready.");
+  } else if (strcmp(type, "telemetry_ack") == 0) {
+    Serial.printf("Server accepted telemetry: %s (seq %lu).\n",
+                  g_task_document["state"] | "unknown",
+                  (unsigned long)(g_task_document["accepted_seq"] | 0));
+  } else if (strcmp(type, "ack_ack") == 0) {
+    Serial.printf("Server acknowledged task %s.\n", g_task_document["task_id"] | "");
+  } else if (strcmp(type, "error") == 0) {
+    Serial.printf("Emergency stream error: %s\n", g_task_document["error"] | "unknown");
   }
 }
 
@@ -45,51 +212,124 @@ static void log_temperatures(const float *temps_c, size_t count, bool armed) {
 }
 
 static void process_temperature_reading() {
+static void process_guardian_sample() {
   float temps_c[TEMP_SENSOR_COUNT] = {0.0f};
   if (!temp_sensor_read_all_c(temps_c, TEMP_SENSOR_COUNT)) {
-    Serial.printf("Failed to read all %u DS18B20 sensors on GPIO %u (found: %u). Check wiring and 4.7k pull-up resistor.\n",
-                  (unsigned)TEMP_SENSOR_COUNT, TEMP_SENSOR_PIN,
-                  (unsigned)temp_sensor_discovered_count());
+    g_guardian_sample_valid = false;
+    Serial.printf("Guardian sensor read failed (found %u/%u). No new server decision will be requested.\n",
+                  (unsigned)temp_sensor_discovered_count(), (unsigned)TEMP_SENSOR_COUNT);
+    return;
+  }
+  g_guardian_sample_valid = true;
+
+  float max_temp_c = temps_c[0];
+  bool breached = false;
+  for (size_t i = 0; i < TEMP_SENSOR_COUNT; ++i) {
+    if (temps_c[i] > max_temp_c) max_temp_c = temps_c[i];
+    if (temps_c[i] >= TEMP_THRESHOLD_C) breached = true;
+  }
+  print_guardian_readings(temps_c, max_temp_c);
+
+  const uint32_t now = millis();
+  bool send_now = false;
+  if (breached) {
+    if (!g_alert_mode || g_cooling_down) {
+      Serial.println("Guardian breach: starting or resuming the emergency session.");
+      send_now = true;
+    }
+    g_alert_mode = true;
+    g_cooling_down = false;
+  } else if (g_alert_mode && !g_cooling_down) {
+    g_cooling_down = true;
+    g_cooldown_started_ms = now;
+    Serial.println("Guardian recovered below 30 C; retaining episode for 120 seconds.");
+    send_now = true;
+  }
+
+  if (g_alert_mode && g_cooling_down &&
+      (uint32_t)(now - g_cooldown_started_ms) >= EPISODE_COOLDOWN_MS) {
+    g_alert_mode = false;
+    g_cooling_down = false;
+    g_has_reported = false;
+    Serial.println("Recovery window ended; emergency session closed.");
     return;
   }
 
-  const bool was_armed = temp_trigger_is_armed(&g_temp_trigger);
-  const bool fired = temp_trigger_should_fire(&g_temp_trigger, temps_c, TEMP_SENSOR_COUNT);
-  const bool is_armed = temp_trigger_is_armed(&g_temp_trigger);
+  if (!g_alert_mode) return;
+  if (!g_has_reported || send_now || (uint32_t)(now - g_last_report_ms) >= FRIDGE_REPORT_INTERVAL_MS) {
+    if (send_combined_telemetry(temps_c, max_temp_c)) {
+      g_last_report_ms = now;
+      g_has_reported = true;
+    }
+  }
+}
 
-  log_temperatures(temps_c, TEMP_SENSOR_COUNT, is_armed);
-
-  if (!was_armed && is_armed) {
-    Serial.println("Temperature cooled below hysteresis; trigger re-armed.");
+static void maintain_emergency_stream() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  const uint32_t now = millis();
+  if (!emergency_stream_connected() &&
+      (g_last_stream_attempt_ms == 0 || (uint32_t)(now - g_last_stream_attempt_ms) >= EMERGENCY_STREAM_RECONNECT_MS)) {
+    g_last_stream_attempt_ms = now;
+    emergency_stream_connect(TUNNEL_HOST, GUARDIAN_API_KEY);
   }
 
   if (fired) {
     Serial.println("Both sensors reached temperature threshold. Sending prompt to Qwen...");
     dispatch_threshold_prompt();
+  const bool connected = emergency_stream_connected();
+  if (connected && !g_was_stream_connected) {
+    Serial.println("Connected to server command stream; sending a fresh snapshot when alert is active.");
+    g_has_reported = false;
+  } else if (!connected && g_was_stream_connected) {
+    Serial.println("Emergency command stream disconnected; reconnecting in the background.");
   }
+  g_was_stream_connected = connected;
+  if (connected) emergency_stream_poll(on_emergency_stream_message);
 }
 
 void setup() {
   Serial.begin(SERIAL_BAUD_RATE);
   delay(500);
-  Serial.println("\nTempTriggerQwen starting");
+  Serial.println("\nCombined Guardian + Fridge Simulator starting");
+  snprintf(g_boot_id, sizeof(g_boot_id), "%08lx%08lx",
+           (unsigned long)esp_random(), (unsigned long)esp_random());
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  g_last_wifi_attempt_ms = millis();
+  Serial.println("Emergency WSS command stream will connect after Wi-Fi is ready.");
+  g_preferences.begin("fridge-agent", false);
 
   temp_sensor_init(TEMP_SENSOR_PIN, TEMP_SENSOR_COUNT);
-  temp_trigger_init(&g_temp_trigger, TEMP_THRESHOLD_C, TEMP_HYSTERESIS_C);
+  led_array_init(LED_DESCRIPTORS, LED_COUNT, LED_ACTIVE_HIGH);
+  fridge_init(&g_fridge, FRIDGE_INITIAL_TEMP_C);
+  fridge_indicators_update(&g_fridge, TEMP_WARN_THRESHOLD_C, TEMP_CRIT_THRESHOLD_C);
+  fridge_print_status(&g_fridge);
+  serial_cmd_init(&g_fridge);
 
-  if (wifi_connect(WIFI_SSID, WIFI_PASSWORD, WIFI_CONNECT_TIMEOUT_MS)) {
-    g_llm_ready = llm_client_init(TUNNEL_HOST, SHARE_TOKEN, LLM_MAX_TOKENS);
-  }
+  const uint32_t now = millis();
+  g_last_sensor_poll_ms = now - TEMP_POLL_INTERVAL_MS;
+  g_last_fridge_step_ms = now;
+  g_last_report_ms = now;
 }
 
 void loop() {
+  serial_cmd_poll();
   const uint32_t now = millis();
-  if (g_has_polled && (uint32_t)(now - g_last_poll_ms) < TEMP_POLL_INTERVAL_MS) {
-    delay(20);
-    return;
+  if ((uint32_t)(now - g_last_fridge_step_ms) >= FRIDGE_SIM_INTERVAL_MS) {
+    g_last_fridge_step_ms = now;
+    if (fridge_sim_step(&g_fridge)) {
+      fridge_indicators_update(&g_fridge, TEMP_WARN_THRESHOLD_C, TEMP_CRIT_THRESHOLD_C);
+      fridge_print_status(&g_fridge);
+    }
   }
 
-  g_has_polled = true;
-  g_last_poll_ms = now;
-  process_temperature_reading();
+  connect_wifi_nonblocking();
+  if ((uint32_t)(now - g_last_sensor_poll_ms) >= TEMP_POLL_INTERVAL_MS) {
+    g_last_sensor_poll_ms = now;
+    process_guardian_sample();
+  }
+  maintain_emergency_stream();
+  delay(10);
 }

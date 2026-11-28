@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <stdio.h>
+#include <string.h>
 
 static int https_post(void *context, const char *host, const char *path,
                       const char *token, const char *body, size_t body_length,
@@ -37,11 +38,12 @@ static int https_post(void *context, const char *host, const char *path,
   }
 
   WiFiClientSecure tls;
-  tls.setHandshakeTimeout(15);
+  const bool emergency_request = strncmp(path, "/api/emergency/", 15) == 0;
+  tls.setHandshakeTimeout(emergency_request ? 8 : 15);
   tls.useBuiltinCACertBundle();  // Verify the server certificate; do not disable TLS checks.
   HTTPClient http;
-  http.setConnectTimeout(15000);
-  http.setTimeout(45000);
+  http.setConnectTimeout(emergency_request ? 5000 : 15000);
+  http.setTimeout(emergency_request ? 10000 : 45000);
   if (!http.begin(tls, url)) {
     Serial.println("[Qwen HTTPS] HTTPClient could not parse/start the URL. Check TUNNEL_HOST.");
     return -1;
