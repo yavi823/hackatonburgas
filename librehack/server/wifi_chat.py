@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Loopback-only web chat backed by the local vLLM API."""
 
+import base64
+import binascii
+import hashlib
 import hmac
 import json
 import os
+import select
 import secrets
+import socket
+import struct
 import threading
 import time
 import urllib.error
@@ -12,6 +18,8 @@ import urllib.request
 from collections import OrderedDict, defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from emergency_agent import EmergencyCoordinator
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "network_config.json"
@@ -50,6 +58,121 @@ document.querySelector('#reset').addEventListener('click',async()=>{try{await cr
 </script></body></html>'''
 
 
+class DeviceWebSocket:
+    """Small bounded RFC 6455 text-frame peer for the authenticated ESP32 stream."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.connection.settimeout(None)
+        self.send_lock = threading.Lock()
+        self.buffer = bytearray()
+        self.closed = False
+
+    def send_frame(self, opcode, payload=b""):
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8")
+        length = len(payload)
+        if length > 16_384:
+            raise OSError("WebSocket message exceeds limit")
+        head = bytearray([0x80 | opcode])
+        if length < 126:
+            head.append(length)
+        elif length <= 0xFFFF:
+            head.append(126)
+            head.extend(struct.pack("!H", length))
+        else:
+            head.append(127)
+            head.extend(struct.pack("!Q", length))
+        with self.send_lock:
+            self.connection.sendall(head + payload)
+
+    def send_json(self, payload):
+        self.send_frame(0x1, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+    def close(self):
+        self.closed = True
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.connection.close()
+        except OSError:
+            pass
+
+    def _parse_one(self):
+        if len(self.buffer) < 2:
+            return None
+        first, second = self.buffer[0], self.buffer[1]
+        if first & 0x70 or not (first & 0x80):
+            self.send_frame(0x8, struct.pack("!H", 1002))
+            self.closed = True
+            return None
+        opcode = first & 0x0F
+        masked = bool(second & 0x80)
+        length = second & 0x7F
+        offset = 2
+        if length == 126:
+            if len(self.buffer) < 4:
+                return None
+            length = struct.unpack("!H", self.buffer[2:4])[0]
+            offset = 4
+        elif length == 127:
+            if len(self.buffer) < 10:
+                return None
+            length = struct.unpack("!Q", self.buffer[2:10])[0]
+            offset = 10
+        if not masked or length > 16_384 or (opcode >= 0x8 and length > 125):
+            self.send_frame(0x8, struct.pack("!H", 1002 if not masked else 1009))
+            self.closed = True
+            return None
+        if len(self.buffer) < offset + 4 + length:
+            return None
+        mask = self.buffer[offset:offset + 4]
+        start = offset + 4
+        payload = bytearray(self.buffer[start:start + length])
+        del self.buffer[:start + length]
+        for index in range(length):
+            payload[index] ^= mask[index & 3]
+        if opcode == 0x8:
+            self.send_frame(0x8, payload[:125])
+            self.closed = True
+            return None
+        if opcode == 0x9:
+            self.send_frame(0xA, payload)
+            return None
+        if opcode == 0xA:
+            return None
+        if opcode != 0x1:
+            self.send_frame(0x8, struct.pack("!H", 1003))
+            self.closed = True
+            return None
+        try:
+            return payload.decode("utf-8")
+        except UnicodeDecodeError:
+            self.send_frame(0x8, struct.pack("!H", 1007))
+            self.closed = True
+            return None
+
+    def receive(self, timeout=1.0):
+        message = self._parse_one()
+        if message is not None or self.closed:
+            return message
+        readable, _, _ = select.select([self.connection], [], [], timeout)
+        if not readable:
+            return None
+        chunk = self.connection.recv(4096)
+        if not chunk:
+            self.closed = True
+            return None
+        self.buffer.extend(chunk)
+        if len(self.buffer) > 16_400:
+            self.send_frame(0x8, struct.pack("!H", 1009))
+            self.closed = True
+            return None
+        return self._parse_one()
+
+
 def load_config():
     if not CONFIG_PATH.exists():
         config = json.loads(EXAMPLE_PATH.read_text(encoding="utf-8"))
@@ -61,6 +184,8 @@ def load_config():
     config.setdefault("model", "Qwen3-8B-NVFP4")
     config.setdefault("max_prompt_chars", 2000)
     config.setdefault("requests_per_minute", 6)
+    emergency_config = config.setdefault("emergency", {})
+    emergency_config.setdefault("enabled", True)
     return config
 
 
@@ -82,12 +207,27 @@ def wait_for_model(config):
 def main():
     config = load_config()
     wait_for_model(config)
+    emergency_config = config.get("emergency", {})
+    emergency = None
+    if emergency_config.get("enabled", False):
+        guardian_key = emergency_config.get("guardian_key", "")
+        fridge_key = emergency_config.get("fridge_key", "")
+        if not guardian_key:
+            raise SystemExit("Emergency mode is enabled by default. Set guardian_key in network_config.json and copy the same value to TempTriggerQwen/config.h")
+        if fridge_key and hmac.compare_digest(guardian_key, fridge_key):
+            raise SystemExit("If configured, fridge_key must be different from guardian_key")
+        if emergency_config.get("dispatch_enabled", False) and emergency_config.get("command_profile") != "ledcontroller_sim_v1":
+            raise SystemExit("Automatic tasks are restricted to the checked-in LedController simulator profile")
+        emergency = EmergencyCoordinator(emergency_config, config["api_base"], config["model"])
     histories = OrderedDict()
     requests_by_ip = defaultdict(deque)
-    model_slots = threading.BoundedSemaphore(2)
+    emergency_requests = defaultdict(deque)
+    # Keep one vLLM sequence available for the serialized emergency planner.
+    model_slots = threading.BoundedSemaphore(1 if emergency else 2)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "QwenLanChat/1.0"
+        protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt, *args):
             # Avoid logging prompt or response contents.
@@ -104,6 +244,9 @@ def main():
             self.wfile.write(data)
 
         def do_GET(self):
+            if self.path == "/api/emergency/stream":
+                self.handle_emergency_stream()
+                return
             if self.path not in {"/", "/index.html"}:
                 self.send_error(404)
                 return
@@ -119,6 +262,84 @@ def main():
             self.end_headers()
             self.wfile.write(data)
 
+        def handle_emergency_stream(self):
+            if emergency is None:
+                self.send_json(503, {"error": "Emergency API is disabled"})
+                return
+            provided = self.headers.get("Authorization", "")
+            guardian_key = emergency_config.get("guardian_key", "")
+            if not guardian_key or not provided.startswith("Bearer ") or not hmac.compare_digest(provided[7:], guardian_key):
+                self.send_json(401, {"error": "Invalid device credential"})
+                return
+            if self.headers.get("Origin"):
+                self.send_json(403, {"error": "Browser-originated stream connections are not allowed"})
+                return
+            if self.headers.get("Upgrade", "").lower() != "websocket" or "upgrade" not in self.headers.get("Connection", "").lower():
+                self.send_json(400, {"error": "WebSocket upgrade required"})
+                return
+            key = self.headers.get("Sec-WebSocket-Key", "")
+            try:
+                decoded_key = base64.b64decode(key, validate=True)
+            except (ValueError, binascii.Error):
+                decoded_key = b""
+            if len(decoded_key) != 16 or self.headers.get("Sec-WebSocket-Version") != "13":
+                self.send_json(400, {"error": "Invalid WebSocket handshake"})
+                return
+
+            accept = base64.b64encode(hashlib.sha1(
+                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+            ).digest()).decode("ascii")
+            self.send_response(101, "Switching Protocols")
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept)
+            self.end_headers()
+            self.wfile.flush()
+            self.close_connection = True
+
+            peer = DeviceWebSocket(self.connection)
+            stream_messages = deque()
+            try:
+                emergency.attach_device_stream(peer)
+                print(f"{self.client_address[0]} - emergency WebSocket connected")
+                while not peer.closed:
+                    raw = peer.receive(timeout=1.0)
+                    if raw is None:
+                        continue
+                    if len(raw) > 16_384:
+                        peer.send_json({"type": "error", "error": "Message too large"})
+                        continue
+                    try:
+                        message = json.loads(raw)
+                        if not isinstance(message, dict):
+                            raise ValueError("WebSocket message must be a JSON object")
+                        now = time.monotonic()
+                        while stream_messages and now - stream_messages[0] > 60:
+                            stream_messages.popleft()
+                        if len(stream_messages) >= 60:
+                            peer.send_json({"type": "error", "error": "Emergency stream rate limit reached"})
+                            continue
+                        stream_messages.append(now)
+                        kind = message.get("type")
+                        if kind == "telemetry":
+                            data = message.get("data")
+                            if not isinstance(data, dict):
+                                raise ValueError("telemetry data must be a JSON object")
+                            result = emergency.combined_telemetry(data)
+                            peer.send_json({"type": "telemetry_ack", **result})
+                        elif kind == "ack":
+                            result = emergency.acknowledge_task(message)
+                            peer.send_json({"type": "ack_ack", **result})
+                        else:
+                            raise ValueError("unknown emergency stream message type")
+                    except (ValueError, KeyError, TypeError, UnicodeError, json.JSONDecodeError) as error:
+                        peer.send_json({"type": "error", "error": str(error)[:200]})
+            except (OSError, ConnectionError):
+                pass
+            finally:
+                emergency.detach_device_stream(peer)
+                print(f"{self.client_address[0]} - emergency WebSocket disconnected")
+
         def client_allowed(self):
             ip = self.client_address[0]
             now = time.monotonic()
@@ -130,7 +351,65 @@ def main():
             times.append(now)
             return True
 
+        def emergency_authorized(self, role):
+            if emergency is None:
+                self.send_json(503, {"error": "Emergency API is disabled"})
+                return False
+            expected = emergency_config.get(role + "_key", "")
+            provided = self.headers.get("Authorization", "")
+            if not expected or not provided.startswith("Bearer ") or not hmac.compare_digest(provided[7:], expected):
+                self.send_json(401, {"error": "Invalid device credential"})
+                return False
+            return True
+
+        def read_json_body(self, limit=16_384):
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 0 or length > limit:
+                raise OverflowError("Request is too large")
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("JSON body must be an object")
+            return body
+
+        def emergency_client_allowed(self, role):
+            key = (self.client_address[0], role)
+            now = time.monotonic()
+            times = emergency_requests[key]
+            while times and now - times[0] > 60:
+                times.popleft()
+            if len(times) >= 60:
+                self.send_json(429, {"error": "Emergency API rate limit reached"})
+                return False
+            times.append(now)
+            return True
+
         def do_POST(self):
+            emergency_routes = {
+                "/api/emergency/guardian": ("guardian", "guardian_report"),
+                "/api/emergency/telemetry": ("guardian", "combined_telemetry"),
+                "/api/emergency/fridge-events": ("fridge", "fridge_report"),
+                "/api/emergency/next": ("guardian", "next_task"),
+                "/api/emergency/ack": ("guardian", "acknowledge_task"),
+                "/api/emergency/status": ("guardian", "status"),
+            }
+            if self.path in emergency_routes:
+                role, method = emergency_routes[self.path]
+                if not self.emergency_authorized(role):
+                    return
+                if not self.emergency_client_allowed(role):
+                    return
+                try:
+                    body = self.read_json_body()
+                    if method == "status":
+                        result = getattr(emergency, method)()
+                    else:
+                        result = getattr(emergency, method)(body)
+                    self.send_json(200, result)
+                except OverflowError as error:
+                    self.send_json(413, {"error": str(error)})
+                except (ValueError, KeyError, TypeError, UnicodeError, json.JSONDecodeError) as error:
+                    self.send_json(400, {"error": str(error)[:240]})
+                return
             if self.path not in {"/api/chat", "/api/chat/new", "/api/reset"}:
                 self.send_json(404, {"error": "Not found"})
                 return
@@ -220,8 +499,14 @@ def main():
                 model_slots.release()
 
     server = ThreadingHTTPServer((config["host"], int(config["port"])), Handler)
+    server.daemon_threads = True
     server.share_key = os.environ.get("QWEN_SHARE_KEY")
     print("Local Qwen chat server is running.")
+    if emergency:
+        emergency.start()
+        mode = "task dispatch to LedController simulator" if emergency.dispatch_enabled else "proposal-only"
+        print("Emergency planner is enabled (%s; guardian threshold %.1f C; telemetry target %s s)." % (
+            mode, emergency.threshold, emergency_config.get("telemetry_period_seconds", 10)))
     print(f"Local address: http://127.0.0.1:{config['port']}/")
     print("Keep this terminal open. Ctrl+C stops the server.")
     try:
@@ -229,6 +514,8 @@ def main():
     except KeyboardInterrupt:
         print("\nStopping Wi-Fi chat server.")
     finally:
+        if emergency:
+            emergency.stop()
         server.server_close()
 
 

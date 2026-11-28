@@ -3,6 +3,13 @@
 
 #include <stdint.h>
 
+// 2.4 GHz Wi-Fi and the currently running Cloudflare tunnel.
+static const char WIFI_SSID[] = "YOUR_WIFI_SSID";
+static const char WIFI_PASSWORD[] = "YOUR_WIFI_PASSWORD";
+static const char TUNNEL_HOST[] = "YOUR_TUNNEL_HOST";
+static const char FRIDGE_API_KEY[] = "YOUR_FRIDGE_API_KEY";
+static const char FRIDGE_ID[] = "fridge-01";
+
 // Serial monitor baud rate
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 
@@ -32,5 +39,7 @@ static const float FRIDGE_FAN_STEP_C = 0.3f;
 static const float FRIDGE_DOOR_STEP_C = 0.4f;
 static const float FRIDGE_SHUTDOWN_STEP_C = 0.5f;
 static const uint32_t FRIDGE_SIM_INTERVAL_MS = 500;
+static const uint32_t FRIDGE_REPORT_INTERVAL_MS = 10000;
+static const uint32_t FRIDGE_TASK_POLL_INTERVAL_MS = 2000;
 
 #endif  // CONFIG_H

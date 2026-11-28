@@ -6,10 +6,10 @@
 #include <qwen_client.h>
 #include <qwen_esp32_transport.h>
 
-static const char WIFI_SSID[] = "Alex S25";
-static const char WIFI_PASSWORD[] = "pickleman";
-static const char TUNNEL_HOST[] = "sharp-hazards-chief-together.trycloudflare.com";
-static const char SHARE_TOKEN[] = "4x17J50474C5_bDTv_xD5w";
+static const char WIFI_SSID[] = "YOUR_WIFI_SSID";
+static const char WIFI_PASSWORD[] = "YOUR_WIFI_PASSWORD";
+static const char TUNNEL_HOST[] = "YOUR_TUNNEL_HOST";
+static const char SHARE_TOKEN[] = "YOUR_SHARE_TOKEN";
 static const char SAMPLE_PROMPT[] = "Reply with exactly: Arduino sample request succeeded.";
 
 static qwen_client_t qwen;

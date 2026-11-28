@@ -258,6 +258,40 @@ int qwen_chat_reset(qwen_client_t *client, const char *chat_id) {
     return request(client, "/api/reset", body, response, sizeof(response));
 }
 
+int qwen_emergency_post_json(qwen_client_t *client, const char *path,
+                             const char *json_body, char *response_out,
+                             size_t response_capacity) {
+    size_t response_len = 0;
+    int transport_result;
+    if (!client || !path || !json_body || !response_out || response_capacity < 2 ||
+        strncmp(path, "/api/emergency/", 15) != 0) {
+        if (client) set_error(client, "Emergency path must start with /api/emergency/");
+        return -1;
+    }
+    client->last_status = 0;
+    client->error[0] = '\0';
+    response_out[0] = '\0';
+    transport_result = client->post(client->transport_context, client->host, path,
+                                    client->token, json_body, strlen(json_body),
+                                    &client->last_status, response_out,
+                                    response_capacity, &response_len);
+    if (transport_result != 0) {
+        set_error(client, "HTTPS request failed; see Serial Monitor for [Qwen HTTPS] details");
+        return -1;
+    }
+    if (response_len >= response_capacity) {
+        set_error(client, "Response buffer was too small");
+        return -1;
+    }
+    response_out[response_len] = '\0';
+    if (client->last_status < 200 || client->last_status >= 300) {
+        if (json_field(response_out, "error", client->error, sizeof(client->error)) != 0)
+            set_error(client, "Server returned an HTTP error");
+        return -1;
+    }
+    return 0;
+}
+
 int qwen_client_last_status(const qwen_client_t *client) {
     return client ? client->last_status : 0;
 }

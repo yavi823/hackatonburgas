@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "commands": [
+    {
+      "command_id": "COOL_TARGET",
+      "description": "LedController serial command: cool <temp>. Activates cooling toward the specified Celsius target.",
+      "wire_command": "cool",
+      "execution_scope": "ledcontroller_sim_v1",
+      "parameters": {
+        "target_c": {"type": "number", "minimum": -30.0, "maximum": 29.5}
+      },
+      "autonomous_allowed": true
+    },
+    {
+      "command_id": "DEFROST_TARGET",
+      "description": "LedController serial command: defrost <temp>. Activates the defrost heater toward the specified Celsius target.",
+      "wire_command": "defrost",
+      "execution_scope": "ledcontroller_sim_v1",
+      "parameters": {
+        "target_c": {"type": "number", "minimum": -30.0, "maximum": 60.0}
+      },
+      "autonomous_allowed": true
+    },
+    {
+      "command_id": "DEFROST_OFF",
+      "description": "LedController serial command: defrost off. Stops defrost heating.",
+      "wire_command": "defrost off",
+      "execution_scope": "ledcontroller_sim_v1",
+      "parameters": {},
+      "autonomous_allowed": true
+    },
+    {
+      "command_id": "FAN_TARGET",
+      "description": "LedController serial command: fan <temp>. Activates circulation toward the specified Celsius target.",
+      "wire_command": "fan",
+      "execution_scope": "ledcontroller_sim_v1",
+      "parameters": {
+        "target_c": {"type": "number", "minimum": -30.0, "maximum": 29.5}
+      },
+      "autonomous_allowed": true
+    },
+    {
+      "command_id": "FAN_OFF",
+      "description": "LedController serial command: fan off. Stops circulation fan mode.",
+      "wire_command": "fan off",
+      "execution_scope": "ledcontroller_sim_v1",
+      "parameters": {},
+      "autonomous_allowed": true
+    },
+    {
+      "command_id": "DOOR_OPEN",
+      "description": "LedController serial command: door open. Opens door and causes temperature to drift toward ambient.",
+      "wire_command": "door open",
+      "execution_scope": "ledcontroller_sim_v1",
+      "parameters": {},
+      "autonomous_allowed": true
+    },
+    {
+      "command_id": "DOOR_CLOSE",
+      "description": "LedController serial command: door close. Closes the door.",
+      "wire_command": "door close",
+      "execution_scope": "ledcontroller_sim_v1",
+      "parameters": {},
+      "autonomous_allowed": true
+    },
+    {
+      "command_id": "SHUTDOWN",
+      "description": "LedController serial command: shutdown. Enters simulator shutdown mode, targets -6.7 C, and turns on the blue indicator.",
+      "wire_command": "shutdown",
+      "execution_scope": "ledcontroller_sim_v1",
+      "parameters": {},
+      "autonomous_allowed": true
+    }
+  ]
+}

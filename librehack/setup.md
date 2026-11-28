@@ -54,11 +54,41 @@ Serial.println(answer);
 
 Check each function's return code before using its output. On failure, print `qwen_client_last_status(&client)` and `qwen_client_error(&client)`. The C layer uses bounded buffers; the HTTPS/TLS layer uses the ESP32 certificate bundle, which consumes flash space. Reply length is limited on the server to keep transfers manageable.
 
+## 5. Emergency agent and same-board fridge simulator
+
+Emergency mode is enabled by default in `network_config.example.json`. For this prototype, one ESP32 runs the `TempTriggerQwen` sketch as both the guardian and the fridge simulator. Its two independent DS18B20 readings are authoritative for the **30 °C** threshold; the simulator temperature, mode, and command events are separate, untrusted context. When either guardian sensor reaches 30 °C, the ESP starts reporting immediately, sends one combined snapshot every **10 seconds**, and continues for **120 seconds** after readings return below 30 °C. A renewed breach during that window resumes the same episode. The model planner runs asynchronously on the server. The ESP32 keeps an authenticated outbound WSS connection open; the server pushes a task as soon as planning finishes, and the ESP32 executes it from its regular receive loop. The server dispatches tasks only while the guardian remains at or above 30 °C.
+
+This path runs only the repository's **simulator**. Catalog IDs map to compiled Arduino functions: `COOL_TARGET`, `DEFROST_TARGET`, `DEFROST_OFF`, `FAN_TARGET`, `FAN_OFF`, `DOOR_OPEN`, `DOOR_CLOSE`, and `SHUTDOWN`. For example, `SHUTDOWN` calls `fridge_service_shutdown()`, updates the indicators, and turns on the blue LED. The server sends only catalog IDs and typed parameters; the ESP32 has its own switch/allowlist and bounds. Each task has a short expiry, is persisted by task ID before execution, and is acknowledged; duplicate deliveries are acknowledged without running the command again. These commands control the simulator state/LEDs and do not drive real refrigeration hardware.
+
+1. Install the optional local vector dependency in `server`:
+
+   ```powershell
+   py -3 -m pip install -r requirements-emergency.txt
+   py -3 init_command_vectors.py
+   ```
+
+   This creates `commands.json` (from the checked-in simulator catalogue) and a persistent Chroma index under the ignored `.tools` folder. The small command list is embedded with local feature hashing, so it does not download a neural embedding model. Only the curated command catalogue is indexed; event logs are never indexed.
+
+2. Copy `network_config.example.json` to `network_config.json` if needed. Emergency mode is already enabled. Generate a guardian key with `py -3 -c "import secrets; print(secrets.token_urlsafe(32))"` and set it in `network_config.json` and `TempTriggerQwen/config.h`. The combined-board WSS flow needs only this guardian key. `fridge_key` is optional and is used only if a separate fridge ESP is added later. For this simulator, leave `command_profile` as `ledcontroller_sim_v1` and `dispatch_enabled` as `true`.
+
+3. Restart `wifi_chat.py` (or `share-chat.cmd`) so it loads the emergency configuration. The combined board uses `GET /api/emergency/stream` with a WSS upgrade and guardian bearer key. The legacy `POST /api/emergency/telemetry`, `/next`, and `/ack` endpoints remain available for HTTP clients; `/api/emergency/status` remains available for status checks.
+
+   The sketch opens one authenticated, certificate-verified WSS connection to `/api/emergency/stream` using the same Cloudflare hostname and guardian key. It sends combined telemetry and acknowledgements over that connection, and receives pushed task messages over it. No second tunnel hostname or port is needed. One telemetry message contains both data sources, with a shared boot ID and sequence:
+
+   ```json
+   {"type":"telemetry","data":{"guardian_id":"guardian-01","fridge_id":"fridge-01","boot_id":"boot-unique-id","seq":1,"temperature_c":30.4,"sensors_c":[30.4,29.8],"fridge_temperature_c":22.5,"mode":"cooling","events":[{"event_id":"4","command_id":"COOL_TARGET","result":"executed","detail":"target_c=4.00"}]}}
+   ```
+
+   `events` contains recent command and serial-console events accumulated by the board's event ring. `detail` is untrusted text; the server treats it as data, never instructions. The server keeps bounded episode history and passes it beside the authoritative guardian sensor snapshot to the model. The event ring is finite, so the board reports new events as it logs them and the server retains the bounded session record.
+
+4. Install **ArduinoJson 6.21.x** from Arduino IDE Library Manager and install/copy the updated `QwenChatClient` library as in the earlier section. Open `TempTriggerQwen/TempTriggerQwen.ino` in Arduino IDE and upload it to the ESP32 DevKit. Configure Wi-Fi SSID/password, tunnel hostname, and guardian key in `TempTriggerQwen/config.h`. The same board contains the fridge simulator functions; no second ESP32 is needed. Start the server after enabling emergency mode. Task execution and telemetry appear in Serial Monitor at **115200 baud**.
+
+The ESP32 initiates WSS over outbound Wi-Fi and keeps that bidirectional connection open. Commands are pushed as soon as the model planner queues them; the stream reconnects after a tunnel or network interruption. Sensor/fridge telemetry is sent together every 10 seconds while active and immediately at threshold/recovery transitions. Sequence numbers are persisted in the ignored `.tools/emergency_state.sqlite3` database, so a server restart does not reset replay checks. The server process is not automatically started by `share-chat.cmd`; start it in the same Python environment as `wifi_chat.py`. The local guardian threshold check runs on the ESP32, but this simulator does not provide a physical refrigeration safety controller or actuator.
 ## Troubleshooting
 
 - **401 Unauthorized:** the key is missing, incorrect, or from an older tunnel session. Copy the current text after `#` from the host's link file.
-- **`HTTPS request failed; see Serial Monitor for [Qwen HTTPS] details`:** read the preceding `[Qwen HTTPS]` line for the TLS/HTTP error or buffer size. `TUNNEL_HOST` must be just the DNS host (no `https://`, slash, or `#`); `SHARE_TOKEN` is only the value after `#` from the same currently running tunnel.
-- **Connection/TLS error:** confirm the tunnel is still running, the host is correct, the ESP32 has internet access, and Arduino-ESP32 core 3.x is installed.
+- **`[Emergency WSS] Upgrade rejected`:** confirm emergency mode is enabled, the configured guardian key matches, the tunnel host is just the DNS host (no `https://`, slash, or `#`), and the tunnel is still running.
+- **`[Emergency WSS] TLS connection failed`:** confirm ESP32 internet access and Arduino-ESP32 core 3.x certificate-bundle support; TLS verification stays enabled.
 - **No COM port:** try a USB data cable and install the USB-to-serial driver for the DevKit.
 - **Server reports model unavailable:** check that vLLM is ready with `docker compose logs -f vllm` from `librehack/server` or query `http://127.0.0.1:8000/v1/models` on the host.
 - **Long wait:** model inference happens on the host PC; the ESP32 only sends the prompt and receives the answer. The server rate limit is six requests per minute.
