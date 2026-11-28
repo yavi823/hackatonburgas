@@ -13,7 +13,7 @@ static const char WIFI_PASSWORD[] = "pickleman";
 static const uint32_t WIFI_CONNECT_TIMEOUT_MS = 30000;
 
 // Qwen server configuration
-static const char TUNNEL_HOST[] = "southampton-isp-fishing-exclusion.trycloudflare.com";  // Current demo tunnel; replace if it is restarted.
+static const char TUNNEL_HOST[] = "ryan-industries-healthy-approve.trycloudflare.com";  // Current demo tunnel; replace if it is restarted.
 static const char GUARDIAN_API_KEY[] = "QwenFridgeDemo-2026!";  // Public demo credential; replace outside demo use.
 static const char GUARDIAN_ID[] = "guardian-01";
 static const char FRIDGE_ID[] = "fridge-01";  // Simulated fridge running on this board
