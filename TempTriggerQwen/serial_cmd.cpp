@@ -68,6 +68,14 @@ void serial_cmd_log_event(const char *command_id, const char *result, const char
   snprintf(event->command_id, sizeof(event->command_id), "%s", command_id);
   snprintf(event->result, sizeof(event->result), "%s", result);
   snprintf(event->detail, sizeof(event->detail), "%s", detail);
+
+  // Keep fridge actions visually distinct from status and Wi-Fi diagnostics.
+  Serial.printf("[FRIDGE EVENT #%04lu] %-16s | %-9s | ",
+                (unsigned long)event->id, event->command_id, event->result);
+  for (const unsigned char *ch = (const unsigned char *)event->detail; *ch; ++ch) {
+    Serial.write((*ch >= 0x20 && *ch < 0x7f) ? *ch : '.');
+  }
+  Serial.println();
 }
 
 uint32_t serial_cmd_copy_events_json(uint32_t after_id, char *out, size_t capacity,
