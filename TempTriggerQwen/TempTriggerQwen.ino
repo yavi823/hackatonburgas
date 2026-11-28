@@ -27,14 +27,21 @@ static void dispatch_threshold_prompt() {
   }
 }
 
+// IMPORTANT: These names assume temp_sensor_read_all_c() returns sensor 1
+// first and sensor 2 second. Confirm the ordering in temp_sensor.cpp.
+// If the order is reversed, swap the labels below.
+static const char *sensor_name(size_t index) {
+  switch (index) {
+    case 0: return "Defrost Heater";
+    case 1: return "Fridge interior";
+    default: return "Unknown sensor";
+  }
+}
+
 static void log_temperatures(const float *temps_c, size_t count, bool armed) {
   for (size_t i = 0; i < count; ++i) {
-    Serial.printf("Sensor %u: %.2f C%s",
-                  (unsigned)(i + 1), temps_c[i],
-                  (i + 1 < count) ? " | " : " ");
+    Serial.printf("%s: %.2f C\n", sensor_name(i), temps_c[i]);
   }
-  Serial.printf("(threshold: %.2f C on both, armed: %s)\n",
-                TEMP_THRESHOLD_C, armed ? "yes" : "no");
 }
 
 static void process_temperature_reading() {
@@ -57,7 +64,7 @@ static void process_temperature_reading() {
   }
 
   if (fired) {
-    Serial.println("Both sensors reached temperature threshold! Sending prompt to Qwen...");
+    Serial.println("Both sensors reached temperature threshold. Sending prompt to Qwen...");
     dispatch_threshold_prompt();
   }
 }

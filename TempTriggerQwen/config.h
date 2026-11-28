@@ -8,8 +8,8 @@
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 
 // Wi-Fi credentials (2.4 GHz network)
-static const char WIFI_SSID[] = "Alex S25";
-static const char WIFI_PASSWORD[] = "pickleman";
+static const char WIFI_SSID[] = "Foros Hall ICCB";
+static const char WIFI_PASSWORD[] = "11335577";
 static const uint32_t WIFI_CONNECT_TIMEOUT_MS = 30000;
 
 // Qwen server configuration
