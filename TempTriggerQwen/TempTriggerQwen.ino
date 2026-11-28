@@ -84,8 +84,15 @@ static bool send_combined_telemetry(const float *temps_c, float guardian_temp_c)
     used += (size_t)n;
   }
   const int n = snprintf(g_telemetry_body + used, sizeof(g_telemetry_body) - used,
-      "],\"fridge_temperature_c\":%.2f,\"mode\":\"%s\",\"events\":%s}}",
-      g_fridge.current_temp_c, fridge_mode_name(g_fridge.mode), g_events_json);
+      "],\"fridge_temperature_c\":%.2f,\"mode\":\"%s\","
+      "\"actuators\":{\"cooler\":%s,\"defrost_heater\":%s,\"fan\":%s,"
+      "\"door_open\":%s,\"shutdown\":%s},\"events\":%s}}",
+      g_fridge.current_temp_c, fridge_mode_name(g_fridge.mode),
+      g_fridge.cooler_active ? "true" : "false",
+      g_fridge.defrost_active ? "true" : "false",
+      g_fridge.fan_active ? "true" : "false",
+      g_fridge.door_open ? "true" : "false",
+      g_fridge.shutdown_active ? "true" : "false", g_events_json);
   if (n < 0 || (size_t)n >= sizeof(g_telemetry_body) - used) {
     Serial.println("Combined telemetry exceeded its fixed buffer.");
     return false;

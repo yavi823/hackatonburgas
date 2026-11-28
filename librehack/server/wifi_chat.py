@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from emergency_agent import EmergencyCoordinator
+from fridge_metrics import FridgeMetrics
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "network_config.json"
@@ -209,6 +210,7 @@ def main():
     wait_for_model(config)
     emergency_config = config.get("emergency", {})
     emergency = None
+    metrics = FridgeMetrics() if emergency_config.get("enabled", False) else None
     if emergency_config.get("enabled", False):
         guardian_key = emergency_config.get("guardian_key", "")
         fridge_key = emergency_config.get("fridge_key", "")
@@ -218,7 +220,7 @@ def main():
             raise SystemExit("If configured, fridge_key must be different from guardian_key")
         if emergency_config.get("dispatch_enabled", False) and emergency_config.get("command_profile") != "ledcontroller_sim_v1":
             raise SystemExit("Automatic tasks are restricted to the checked-in LedController simulator profile")
-        emergency = EmergencyCoordinator(emergency_config, config["api_base"], config["model"])
+        emergency = EmergencyCoordinator(emergency_config, config["api_base"], config["model"], metrics=metrics)
     histories = OrderedDict()
     requests_by_ip = defaultdict(deque)
     emergency_requests = defaultdict(deque)
@@ -244,6 +246,28 @@ def main():
             self.wfile.write(data)
 
         def do_GET(self):
+            if self.path == "/metrics":
+                if metrics is None:
+                    self.send_error(503, "Emergency metrics are disabled")
+                    return
+                metrics_token = os.environ.get("QWEN_METRICS_TOKEN", "")
+                if metrics_token:
+                    provided = self.headers.get("Authorization", "")
+                    if not provided.startswith("Bearer ") or not hmac.compare_digest(provided[7:], metrics_token):
+                        self.send_json(401, {"error": "Invalid metrics credential"})
+                        return
+                elif self.client_address[0] not in {"127.0.0.1", "::1"}:
+                    self.send_json(403, {"error": "Metrics are local-only"})
+                    return
+                body, content_type = metrics.render()
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path == "/api/emergency/stream":
                 self.handle_emergency_stream()
                 return

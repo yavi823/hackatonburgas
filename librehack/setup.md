@@ -88,6 +88,24 @@ At boot, the sketch invokes the same compiled `SET_TEMP` command handler used fo
 The ESP32 initiates WSS over outbound Wi-Fi and keeps that bidirectional connection open. Commands are pushed as soon as the model planner queues them; the stream reconnects after a tunnel or network interruption. Sensor/fridge telemetry is sent together every 10 seconds while active and immediately at threshold/recovery transitions. Sequence numbers are persisted in the ignored `.tools/emergency_state.sqlite3` database, so a server restart does not reset replay checks. `share-chat.cmd` starts the local server and tunnel; leave its terminal open. The local guardian threshold check runs on the ESP32, but this simulator does not provide a physical refrigeration safety controller or actuator.
 
 The `share-chat.cmd` terminal shows live `[emergency ...]` records: `telemetry_received` includes guardian readings and untrusted fridge events; `vector_context_retrieved` lists the playbooks and command candidates selected from Chroma; `planner_context_sent_to_model` shows the exact system/user context sent to Qwen; `planner_decision` or `planner_decision_discarded` shows the validated result and any queued task; `task_pushed_to_esp32` appears only after the WSS send succeeds; and `task_acknowledged` records the ESP32 result. Event strings are JSON-escaped in terminal logs so control characters cannot alter the display. Logs include device telemetry and event details, but never authentication keys.
+
+### Prometheus metrics, fridge event journal, and recovery graph
+
+`share-chat.cmd` also starts Prometheus on the host loopback interface at `http://127.0.0.1:9090`. On its first run, `remote_share.py` downloads the official Prometheus Windows x64 release into the ignored `server/.tools` directory. Prometheus scrapes the authenticated local `/metrics` endpoint every 5 seconds; its scrape credential is generated for that run and stored locally. The metrics endpoint is bearer-protected while the Cloudflare share is running, and Prometheus itself is not exposed through the tunnel. Prometheus retains 7 days of local time series.
+
+Open `http://127.0.0.1:9090/graph` on the host to inspect metrics. Useful PromQL examples:
+
+```promql
+fridge_temperature_c
+fridge_simulator_actuator_active
+fridge_device_events_total
+fridge_server_tasks_total
+fridge_operating_mode
+```
+
+Every accepted 10-second ESP32 report records all guardian sensor readings, fridge simulator temperature and mode, cooler/defrost-heater/fan/door/shutdown states, and newly accepted device command events. Planner decisions, retrieved playbook context, queued/pushed tasks, and device acknowledgements are included in `.tools/episode_logs/<episode-id>.jsonl`.
+
+After three consecutive reports confirm both temperatures are below 30 °C and the simulator is in `IDLE` or `COOLING`, the server closes that recovery graph segment. The graph spans the segment's initial threshold breach through confirmed recovery. It is written as an SVG under `.tools/episode_graphs/`; the server terminal prints its exact path and a compact guardian-temperature sparkline. If Prometheus has not started or has no samples yet, the graph is rendered from the same accepted ESP32 telemetry stored by the server. A renewed breach during the existing 120-second memory window starts a new graph segment in the same episode. These readings describe the simulated fridge, not a safety-certified refrigeration controller.
 ## Troubleshooting
 
 - **401 Unauthorized:** the key is missing, incorrect, or from an older tunnel session. Copy the current text after `#` from the host's link file.

@@ -17,6 +17,9 @@ CLOUDFLARED = HERE / ".tools" / "cloudflared.exe"
 LOCAL_URL = "http://127.0.0.1:8765"
 TUNNEL_URL = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 LINK_FILE = HERE / ".tools" / "private-share-link.txt"
+PROMETHEUS = HERE / ".tools" / "prometheus.exe"
+PROMETHEUS_CONFIG = HERE / "prometheus.yml"
+METRICS_TOKEN_FILE = HERE / ".tools" / "prometheus_scrape_token"
 
 
 def wait_local_server(local_server, timeout=600):
@@ -40,8 +43,13 @@ def main():
         raise SystemExit("Missing .tools\\cloudflared.exe. Run install-cloudflared.cmd first.")
 
     share_key = secrets.token_urlsafe(16)
+    metrics_key = secrets.token_urlsafe(32)
+    HERE.joinpath(".tools").mkdir(parents=True, exist_ok=True)
+    METRICS_TOKEN_FILE.write_text(metrics_key, encoding="ascii")
     child_env = os.environ.copy()
     child_env["QWEN_SHARE_KEY"] = share_key
+    child_env["QWEN_METRICS_TOKEN"] = metrics_key
+    child_env["QWEN_PROMETHEUS_URL"] = "http://127.0.0.1:9090"
     local_server = subprocess.Popen(
         [sys.executable, "-u", str(HERE / "wifi_chat.py")],
         cwd=HERE,
@@ -67,9 +75,33 @@ def main():
         daemon=True,
     )
     server_output.start()
+    prometheus = None
+    prometheus_output = None
+    prometheus_reader = None
     tunnel = None
     try:
         wait_local_server(local_server)
+        if not PROMETHEUS.exists():
+            try:
+                subprocess.run([sys.executable, str(HERE / "install_prometheus.py")], cwd=HERE, check=True)
+            except (OSError, subprocess.CalledProcessError) as error:
+                print(f"Prometheus setup failed ({error}); episode graphs will use accepted telemetry samples.", flush=True)
+        if PROMETHEUS.exists():
+            prometheus = subprocess.Popen(
+                [str(PROMETHEUS), f"--config.file={PROMETHEUS_CONFIG}",
+                 "--storage.tsdb.path=.tools/prometheus-data", "--storage.tsdb.retention.time=7d",
+                 "--web.listen-address=127.0.0.1:9090"],
+                cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", bufsize=1,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            def relay_prometheus_output():
+                if prometheus.stdout is not None:
+                    for line in prometheus.stdout:
+                        print(f"[prometheus] {line}", end="", flush=True)
+            prometheus_reader = threading.Thread(target=relay_prometheus_output, name="prometheus-log-relay", daemon=True)
+            prometheus_reader.start()
+            print("Prometheus metrics UI: http://127.0.0.1:9090/graph (localhost only).", flush=True)
         args = [str(CLOUDFLARED), "tunnel", "--url", LOCAL_URL]
         print("Starting private temporary share. Keep this window open.", flush=True)
         tunnel = subprocess.Popen(
@@ -103,6 +135,12 @@ def main():
                 tunnel.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 tunnel.kill()
+        if prometheus and prometheus.poll() is None:
+            prometheus.terminate()
+            try:
+                prometheus.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                prometheus.kill()
         if local_server.poll() is None:
             local_server.terminate()
             try:
@@ -112,6 +150,10 @@ def main():
         if local_server.stdout is not None:
             local_server.stdout.close()
         server_output.join(timeout=2)
+        if prometheus and prometheus.stdout is not None:
+            prometheus.stdout.close()
+        if prometheus_reader:
+            prometheus_reader.join(timeout=2)
 
 
 if __name__ == "__main__":
