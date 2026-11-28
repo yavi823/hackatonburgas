@@ -42,11 +42,13 @@ def main():
     child_env = os.environ.copy()
     child_env["QWEN_SHARE_KEY"] = share_key
     local_server = subprocess.Popen(
-        [sys.executable, str(HERE / "wifi_chat.py")],
+        [sys.executable, "-u", str(HERE / "wifi_chat.py")],
         cwd=HERE,
         env=child_env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        # Inherit the share terminal so emergency telemetry, retrieval, plans,
+        # task pushes, and acknowledgements are visible as they happen.
+        stdout=sys.stdout,
+        stderr=sys.stderr,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     tunnel = None
