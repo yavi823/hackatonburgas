@@ -67,7 +67,8 @@ class FridgeEpisodeMonitor:
         values = [value for _, value in points if math.isfinite(value)]
         if not values:
             return "(no samples)"
-        glyphs = "▁▂▃▄▅▆▇█"
+        # ASCII-only so the Windows CMD/CP1252 terminal can print the graph log.
+        glyphs = ".:-=+*#"
         low, high = min(values), max(values)
         if high == low:
             return glyphs[3] * len(values)

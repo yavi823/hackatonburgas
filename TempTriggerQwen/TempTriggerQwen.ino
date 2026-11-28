@@ -271,7 +271,6 @@ static void process_guardian_sample() {
     return;
   }
 
-  if (!g_alert_mode) return;
   if (!g_has_reported || send_now || (uint32_t)(now - g_last_report_ms) >= FRIDGE_REPORT_INTERVAL_MS) {
     if (send_combined_telemetry(temps_c, max_temp_c)) {
       g_last_report_ms = now;
