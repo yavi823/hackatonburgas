@@ -21,7 +21,7 @@
 static const led_descriptor_t LED_DESCRIPTORS[LED_COUNT] = {
   { LED_GREEN_PIN,  "green (IO12)"  },
   { LED_YELLOW_PIN, "yellow (IO14)" },
-  { LED_RED_PIN,    "red (IO27)"    },
+  { LED_RED_PIN,    "red/temp output (IO27)" },
   { LED_BLUE_PIN,   "blue (IO26)"   }
 };
 
@@ -45,7 +45,6 @@ static bool g_has_reported = false;
 static bool g_alert_mode = false;
 static bool g_cooling_down = false;
 static bool g_guardian_sample_valid = false;
-
 static void connect_wifi_nonblocking() {
   if (WiFi.status() == WL_CONNECTED) return;
   const uint32_t now = millis();
@@ -303,6 +302,11 @@ void setup() {
   fridge_indicators_update(&g_fridge, TEMP_WARN_THRESHOLD_C, TEMP_CRIT_THRESHOLD_C);
   fridge_print_status(&g_fridge);
   serial_cmd_init(&g_fridge);
+  if (serial_cmd_execute_remote("SET_TEMP", true, FRIDGE_BOOT_TEMP_C)) {
+    Serial.printf("Startup simulator command SET_TEMP applied: %.2f C.\n", FRIDGE_BOOT_TEMP_C);
+  } else {
+    Serial.println("Startup simulator command SET_TEMP failed; keeping initialized temperature.");
+  }
 
   const uint32_t now = millis();
   g_last_sensor_poll_ms = now - TEMP_POLL_INTERVAL_MS;
@@ -320,7 +324,6 @@ void loop() {
       fridge_print_status(&g_fridge);
     }
   }
-
   connect_wifi_nonblocking();
   if ((uint32_t)(now - g_last_sensor_poll_ms) >= TEMP_POLL_INTERVAL_MS) {
     g_last_sensor_poll_ms = now;

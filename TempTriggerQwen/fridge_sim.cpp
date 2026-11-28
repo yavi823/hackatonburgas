@@ -42,6 +42,14 @@ void fridge_init(fridge_state_t *fridge, float initial_temp_c) {
   clear_actuators(fridge);
 }
 
+void fridge_service_set_current_temp(fridge_state_t *fridge, float temp_c) {
+  if (fridge == nullptr || !isfinite(temp_c)) {
+    return;
+  }
+  fridge->current_temp_c = clamp_temp(temp_c);
+  set_idle(fridge);
+}
+
 void fridge_service_set_cooler_target(fridge_state_t *fridge, float target_temp_c) {
   if (fridge == nullptr) {
     return;

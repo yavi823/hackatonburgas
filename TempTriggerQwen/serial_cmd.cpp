@@ -119,6 +119,7 @@ static void print_help() {
   Serial.println("\nFridge Microcontroller Commands:");
   Serial.println("  help              - Show this help");
   Serial.println("  status            - Print fridge state and LED indicators");
+  Serial.println("  settemp <temp>    - Set simulated current temperature (-30..60 C)");
   Serial.println("  cool <temp>       - Run coolers toward target temp (e.g. 'cool 4')");
   Serial.println("  defrost <temp>    - Run defrost heater toward target temp (e.g. 'defrost 32')");
   Serial.println("  defrost off       - Stop defrost heater");
@@ -180,6 +181,11 @@ static void execute_line(char *line) {
     fridge_print_status(g_fridge);
     led_array_print_status();
     serial_cmd_log_event("STATUS", "executed", fridge_mode_name(g_fridge->mode));
+  } else if (strncmp(line, "settemp ", 8) == 0 && parse_float_arg(line + 8, &target_c) &&
+             target_c >= FRIDGE_MIN_TEMP_C && target_c <= FRIDGE_MAX_TEMP_C) {
+    fridge_service_set_current_temp(g_fridge, target_c);
+    apply_and_report();
+    log_target_event("SET_TEMP", target_c);
   } else if (strcmp(line, "shutdown") == 0) {
     fridge_service_shutdown(g_fridge);
     apply_and_report();
@@ -221,7 +227,12 @@ static void execute_line(char *line) {
 
 bool serial_cmd_execute_remote(const char *command_id, bool has_target, float target_c) {
   if (!g_fridge || !command_id) return false;
-  if (strcmp(command_id, "COOL_TARGET") == 0 && has_target && isfinite(target_c) &&
+  if (strcmp(command_id, "SET_TEMP") == 0 && has_target && isfinite(target_c) &&
+      target_c >= FRIDGE_MIN_TEMP_C && target_c <= FRIDGE_MAX_TEMP_C) {
+    fridge_service_set_current_temp(g_fridge, target_c);
+    apply_and_report();
+    log_target_event(command_id, target_c);
+  } else if (strcmp(command_id, "COOL_TARGET") == 0 && has_target && isfinite(target_c) &&
       target_c >= FRIDGE_MIN_TEMP_C && target_c <= 29.5f) {
     fridge_service_set_cooler_target(g_fridge, target_c);
     apply_and_report();

@@ -2,6 +2,16 @@
   "version": 1,
   "commands": [
     {
+      "command_id": "SET_TEMP",
+      "description": "Simulator setup command: set the simulated current temperature directly for a bench test. Not an emergency response action; autonomous dispatch is disabled.",
+      "wire_command": "settemp",
+      "execution_scope": "ledcontroller_sim_v1",
+      "parameters": {
+        "target_c": {"type": "number", "minimum": -30.0, "maximum": 60.0}
+      },
+      "autonomous_allowed": false
+    },
+    {
       "command_id": "COOL_TARGET",
       "description": "LedController serial command: cool <temp>. Activates cooling toward the specified Celsius target.",
       "wire_command": "cool",
