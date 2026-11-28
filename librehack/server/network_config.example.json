@@ -20,6 +20,15 @@
     "playbook_path": "playbooks.json",
     "vector_db_path": ".tools/command_vectors",
     "command_profile": "ledcontroller_sim_v1",
-    "dispatch_enabled": true
+    "dispatch_enabled": true,
+    "email_report": {
+      "enabled": false,
+      "to_email": "",
+      "from_email": "",
+      "smtp_host": "smtp.gmail.com",
+      "smtp_port": 587,
+      "smtp_username": "",
+      "smtp_password": ""
+    }
   }
 }

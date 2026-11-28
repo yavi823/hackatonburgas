@@ -1,13 +1,22 @@
-"""Episode event journal and compact SVG temperature graphs."""
+"""Episode event journal, Matplotlib graphs, and email reports."""
 
 import json
 import math
 import os
+import smtplib
+import ssl
 import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from email.message import EmailMessage
 from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.dates as mdates
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 
 
 class FridgeEpisodeMonitor:
@@ -21,8 +30,11 @@ class FridgeEpisodeMonitor:
         if not episode_id:
             return
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        record = {"time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-                  "episode_id": episode_id, "event": event, **fields}
+        sample_epoch = fields.pop("time", None)
+        record = {"episode_id": episode_id, "event": event, **fields,
+                  "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
+        if sample_epoch is not None:
+            record["sample_time_epoch"] = sample_epoch
         path = self.log_dir / f"{episode_id}.jsonl"
         with path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record, ensure_ascii=True, separators=(",", ":"), default=str) + "\n")
@@ -37,11 +49,118 @@ class FridgeEpisodeMonitor:
                 "guardian_max": [(p["time"], p["guardian_max"]) for p in fallback_samples],
                 "fridge_sim": [(p["time"], p["fridge_sim"]) for p in fallback_samples],
             }
-        path = self.graph_dir / f"{episode_id}-segment-{segment}.svg"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        svg = self._svg(episode_id, series, source, threshold_c)
-        path.write_text(svg, encoding="utf-8")
-        return path, source, self._sparkline(series.get("guardian_max", []))
+        stem = f"{episode_id}-segment-{segment}"
+        png_path, svg_path = self._write_graph(stem, episode_id, series, source, threshold_c)
+        return png_path, svg_path, source, self._sparkline(series.get("guardian_max", []))
+
+    def render_episode_graph(self, episode_id, start_time, end_time, fallback_samples, threshold_c=30.0):
+        """Render a single chart covering every alert/recovery cycle in an episode."""
+        series = self._query_prometheus(start_time, end_time)
+        source = "Prometheus scrape"
+        if not series.get("guardian_max") and not series.get("fridge_sim"):
+            source = "accepted ESP32 telemetry (Prometheus unavailable or not scraped yet)"
+            series = {
+                "guardian_max": [(p["time"], p["guardian_max"]) for p in fallback_samples],
+                "fridge_sim": [(p["time"], p["fridge_sim"]) for p in fallback_samples],
+            }
+        png_path, svg_path = self._write_graph(f"{episode_id}-episode", episode_id, series, source, threshold_c)
+        return png_path, svg_path, source, self._sparkline(series.get("guardian_max", []))
+
+    def _write_graph(self, stem, episode_id, series, source, threshold_c):
+        png_path = self.graph_dir / f"{stem}.png"
+        svg_path = self.graph_dir / f"{stem}.svg"
+        self.graph_dir.mkdir(parents=True, exist_ok=True)
+        points = [item for values in series.values() for item in values]
+        if not points:
+            points = [(time.time(), threshold_c)]
+        start_dt = datetime.fromtimestamp(min(t for t, _ in points), timezone.utc)
+        end_dt = datetime.fromtimestamp(max(t for t, _ in points), timezone.utc)
+        fig = Figure(figsize=(12, 6.5), dpi=160, facecolor="#101722", constrained_layout=True)
+        FigureCanvasAgg(fig)
+        ax = fig.subplots()
+        ax.set_facecolor("#172231")
+        colors = {"guardian_max": "#ff6b6b", "fridge_sim": "#55b9ff"}
+        labels = {"guardian_max": "Guardian sensor · authoritative", "fridge_sim": "Fridge simulator"}
+        for key in ("guardian_max", "fridge_sim"):
+            values = sorted(series.get(key, []))
+            if values:
+                stamps = [datetime.fromtimestamp(stamp, timezone.utc) for stamp, _ in values]
+                temps = [value for _, value in values]
+                ax.plot(stamps, temps, color=colors[key], label=labels[key], linewidth=2.4,
+                        marker="o", markersize=3.2, alpha=0.95)
+        ax.axhline(threshold_c, color="#ffd166", linewidth=1.6, linestyle=(0, (5, 4)),
+                   label=f"Guardian threshold · {threshold_c:g} °C")
+        ax.fill_between([start_dt, end_dt], threshold_c, threshold_c + 0.001,
+                        color="#ffd166", alpha=0.08)
+        ax.set_title(f"Fridge emergency episode {episode_id}", color="#f3f6fc", fontsize=15, loc="left", pad=16)
+        ax.set_ylabel("Temperature (°C)", color="#d8e0ed")
+        ax.set_xlabel("Time (UTC)", color="#d8e0ed")
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M:%S", tz=timezone.utc))
+        fig.autofmt_xdate(rotation=0, ha="center")
+        ax.grid(True, color="#778399", alpha=0.22, linewidth=0.8)
+        ax.tick_params(colors="#b8c4d6")
+        for spine in ax.spines.values():
+            spine.set_color("#46556b")
+        ax.legend(loc="best", facecolor="#1d2a3b", edgecolor="#46556b", labelcolor="#f3f6fc", framealpha=0.96)
+        fig.text(0.01, 0.005, f"{source}  ·  {start_dt.isoformat(timespec='seconds')} — {end_dt.isoformat(timespec='seconds')}",
+                 color="#9eabc0", fontsize=8)
+        fig.savefig(png_path, dpi=160, facecolor=fig.get_facecolor())
+        fig.savefig(svg_path, facecolor=fig.get_facecolor())
+        fig.clear()
+        return png_path, svg_path
+
+    @staticmethod
+    def send_episode_email(config, episode_id, outcome, started_at, ended_at, png_path, svg_path):
+        if not config.get("enabled"):
+            return False, "email report disabled"
+        recipient = str(config.get("to_email", "")).strip()
+        sender = str(config.get("from_email", "")).strip()
+        smtp_user = str(config.get("smtp_username", "")).strip()
+        smtp_password = str(config.get("smtp_password", ""))
+        host = str(config.get("smtp_host", "")).strip()
+        port = int(config.get("smtp_port", 587))
+        if not all((recipient, sender, smtp_user, smtp_password, host)):
+            return False, "email report settings are incomplete"
+
+        message = EmailMessage()
+        message["Subject"] = f"Fridge alert episode {episode_id}: {outcome}"
+        message["From"] = sender
+        message["To"] = recipient
+        start_label = datetime.fromtimestamp(started_at, timezone.utc).isoformat(timespec="seconds")
+        end_label = datetime.fromtimestamp(ended_at, timezone.utc).isoformat(timespec="seconds")
+        message.set_content(
+            f"Fridge emergency episode {episode_id} ended with status: {outcome}.\n"
+            f"Started: {start_label}\nEnded: {end_label}\n\n"
+            "The temperature graph is embedded in the HTML version and attached as PNG and SVG."
+        )
+        message.add_alternative(
+            f"<html><body><h2>Fridge emergency episode {episode_id}</h2>"
+            f"<p>Status: <b>{outcome}</b><br>Started: {start_label}<br>Ended: {end_label}</p>"
+            "<p>Temperature readings across the alert episode:</p>"
+            "<img src=\"cid:episode-graph\" alt=\"Fridge episode temperature graph\" "
+            "style=\"max-width:100%;height:auto\"></body></html>",
+            subtype="html",
+        )
+        html = message.get_payload()[-1]
+        html.add_related(Path(png_path).read_bytes(), maintype="image", subtype="png", cid="<episode-graph>",
+                         filename=Path(png_path).name)
+        message.add_attachment(Path(png_path).read_bytes(), maintype="image", subtype="png",
+                               filename=Path(png_path).name)
+        message.add_attachment(Path(svg_path).read_bytes(), maintype="image", subtype="svg+xml",
+                               filename=Path(svg_path).name)
+        context = ssl.create_default_context()
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=20, context=context) as server:
+                server.login(smtp_user, smtp_password)
+                server.send_message(message)
+        else:
+            with smtplib.SMTP(host, port, timeout=20) as server:
+                server.ehlo()
+                server.starttls(context=context)
+                server.ehlo()
+                server.login(smtp_user, smtp_password)
+                server.send_message(message)
+        return True, recipient
 
     def _query_prometheus(self, start_time, end_time):
         result = {"guardian_max": [], "fridge_sim": []}
@@ -73,54 +192,3 @@ class FridgeEpisodeMonitor:
         if high == low:
             return glyphs[3] * len(values)
         return "".join(glyphs[round((v - low) / (high - low) * (len(glyphs) - 1))] for v in values)
-
-    @staticmethod
-    def _svg(episode_id, series, source, threshold_c):
-        width, height = 900, 430
-        left, right, top, bottom = 76, 30, 70, 72
-        plot_w, plot_h = width - left - right, height - top - bottom
-        points = [point for values in series.values() for point in values]
-        if not points:
-            points = [(time.time(), 0.0)]
-        x_min, x_max = min(stamp for stamp, _ in points), max(stamp for stamp, _ in points)
-        y_min, y_max = min(value for _, value in points), max(value for _, value in points)
-        pad = max(1.0, (y_max - y_min) * 0.12)
-        y_min, y_max = min(y_min - pad, threshold_c - 0.5), max(y_max + pad, threshold_c + 0.5)
-        if x_min == x_max:
-            x_max = x_min + 1
-        def x(stamp): return left + (stamp - x_min) / (x_max - x_min) * plot_w
-        def y(value): return top + (y_max - value) / (y_max - y_min) * plot_h
-        colors = {"guardian_max": "#ef5350", "fridge_sim": "#42a5f5"}
-        labels = {"guardian_max": "Guardian max", "fridge_sim": "Fridge simulator"}
-        parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
-                 '<rect width="100%" height="100%" fill="#10131b"/>',
-                 f'<text x="{left}" y="30" fill="#f3f5fa" font-family="Segoe UI,Arial" font-size="20">Fridge recovery · {episode_id}</text>',
-                 f'<text x="{left}" y="51" fill="#aab2c5" font-family="Segoe UI,Arial" font-size="12">{source} · UTC epoch {int(x_min)}–{int(x_max)}</text>']
-        for index in range(5):
-            value = y_min + (y_max - y_min) * index / 4
-            yy = y(value)
-            parts.append(f'<line x1="{left}" y1="{yy:.1f}" x2="{width-right}" y2="{yy:.1f}" stroke="#30394d"/>')
-            parts.append(f'<text x="{left-10}" y="{yy+4:.1f}" fill="#aab2c5" text-anchor="end" font-family="Segoe UI,Arial" font-size="12">{value:.1f}°C</text>')
-        parts.append(f'<line x1="{left}" y1="{top}" x2="{left}" y2="{height-bottom}" stroke="#8791a5"/>')
-        parts.append(f'<line x1="{left}" y1="{height-bottom}" x2="{width-right}" y2="{height-bottom}" stroke="#8791a5"/>')
-        for index in range(3):
-            stamp = x_min + (x_max - x_min) * index / 2
-            label = datetime.fromtimestamp(stamp, timezone.utc).strftime("%H:%M:%S UTC")
-            parts.append(f'<text x="{x(stamp):.1f}" y="{height-bottom+22}" fill="#aab2c5" text-anchor="middle" font-family="Segoe UI,Arial" font-size="11">{label}</text>')
-        threshold_y = y(threshold_c)
-        parts.append(f'<line x1="{left}" y1="{threshold_y:.1f}" x2="{width-right}" y2="{threshold_y:.1f}" stroke="#ffca28" stroke-dasharray="7 5"/>')
-        parts.append(f'<text x="{width-right-4}" y="{threshold_y-5:.1f}" text-anchor="end" fill="#ffca28" font-family="Segoe UI,Arial" font-size="12">guardian threshold {threshold_c:g}°C</text>')
-        for key in ("guardian_max", "fridge_sim"):
-            values = sorted(series.get(key, []))
-            if values:
-                coords = " ".join(f"{x(stamp):.1f},{y(value):.1f}" for stamp, value in values)
-                parts.append(f'<polyline fill="none" stroke="{colors[key]}" stroke-width="3" points="{coords}"/>')
-                for stamp, value in values:
-                    parts.append(f'<circle cx="{x(stamp):.1f}" cy="{y(value):.1f}" r="3" fill="{colors[key]}"/>')
-        legend_y = height - 28
-        for index, key in enumerate(("guardian_max", "fridge_sim")):
-            lx = left + index * 210
-            parts.append(f'<line x1="{lx}" y1="{legend_y-4}" x2="{lx+24}" y2="{legend_y-4}" stroke="{colors[key]}" stroke-width="3"/>')
-            parts.append(f'<text x="{lx+31}" y="{legend_y}" fill="#edf0f7" font-family="Segoe UI,Arial" font-size="13">{labels[key]}</text>')
-        parts.append('</svg>')
-        return "\n".join(parts)

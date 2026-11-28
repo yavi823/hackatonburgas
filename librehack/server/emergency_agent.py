@@ -87,6 +87,7 @@ class EmergencyCoordinator:
         self.segment_started_at = None
         self.segment_number = 0
         self.segment_samples = []
+        self.episode_samples = deque(maxlen=20_000)
         self.recovery_streak = 0
         self.cooldown_deadline = None
         self.revision = 0
@@ -277,6 +278,7 @@ class EmergencyCoordinator:
                 self.episode_started_at = now_wall
                 self.segment_number = 0
                 self.segment_samples = []
+                self.episode_samples.clear()
                 self.recovery_streak = 0
                 self._start_segment_locked(now_wall)
                 self.monitor.record(self.episode_id, "episode_started", threshold_c=self.threshold)
@@ -303,6 +305,8 @@ class EmergencyCoordinator:
             self.metrics.observe(sample["sensors_c"], sample["guardian_max"], sample["fridge_sim"], mode, actuators)
             self.metrics.set_emergency_state(self.state, self.recovery_streak)
             self.monitor.record(self.episode_id, "telemetry", **sample)
+            if self.episode_id:
+                self.episode_samples.append(sample)
             if self.segment_started_at is not None:
                 self.segment_samples.append(sample)
             for event in fridge_status.get("accepted_events", []):
@@ -340,14 +344,14 @@ class EmergencyCoordinator:
         episode_id = self.episode_id
         if not episode_id or self.segment_started_at is None:
             return
-        path, source, sparkline = self.monitor.render_graph(
+        png_path, svg_path, source, sparkline = self.monitor.render_graph(
             episode_id, self.segment_started_at, now_wall, self.segment_samples,
             self.segment_number, threshold_c=self.threshold)
         outcome = "recovered" if recovered else "expired_unrecovered"
         self.monitor.record(episode_id, "recovery_graph", segment=self.segment_number,
-                            outcome=outcome, source=source, graph=str(path))
+                            outcome=outcome, source=source, graph_png=str(png_path), graph_svg=str(svg_path))
         print(f"[fridge graph] episode={episode_id} segment={self.segment_number} outcome={outcome} "
-              f"guardian={sparkline} file={path}", flush=True)
+              f"guardian={sparkline} png={png_path} svg={svg_path}", flush=True)
         self.segment_started_at = None
         self.segment_samples = []
         if recovered:
@@ -364,11 +368,13 @@ class EmergencyCoordinator:
             unrecovered_segment = self.segment_started_at is not None
             if unrecovered_segment:
                 self._finish_segment_locked(time.time(), recovered=False)
+            episode_id = self.episode_id
             if self.episode_id:
                 outcome = "expired_unrecovered" if unrecovered_segment or self.segment_number == 0 else "closed_after_recovery"
                 self.monitor.record(self.episode_id, "episode_closed", outcome=outcome)
                 if unrecovered_segment or self.segment_number == 0:
                     self.metrics.record_outcome("expired_unrecovered")
+                self._write_final_episode_report(episode_id, outcome)
             self.state = "IDLE"
             self.episode_id = None
             self.cooldown_deadline = None
@@ -378,8 +384,51 @@ class EmergencyCoordinator:
             self.proposal = None
             self.pending_tasks.clear()
             self.episode_started_at = None
+            self.episode_samples.clear()
             self.recovery_streak = 0
             self.metrics.set_emergency_state("IDLE", 0)
+
+    def _write_final_episode_report(self, episode_id, outcome):
+        ended_at = time.time()
+        started_at = self.episode_started_at or ended_at
+        try:
+            png_path, svg_path, source, sparkline = self.monitor.render_episode_graph(
+                episode_id, started_at, ended_at, list(self.episode_samples), threshold_c=self.threshold)
+            self.monitor.record(episode_id, "episode_graph_final", outcome=outcome, source=source,
+                                graph_png=str(png_path), graph_svg=str(svg_path))
+            print(f"[fridge graph] final episode={episode_id} outcome={outcome} "
+                  f"guardian={sparkline} png={png_path} svg={svg_path}", flush=True)
+        except Exception as error:
+            self.monitor.record(episode_id, "episode_graph_failed", error_type=type(error).__name__,
+                                message=str(error)[:240])
+            _log("episode_graph_failed", episode_id=episode_id, error_type=type(error).__name__,
+                 message=str(error)[:240])
+            return
+
+        email_config = dict(self.config.get("email_report", {}))
+        if not email_config.get("enabled"):
+            return
+        threading.Thread(
+            target=self._send_episode_email,
+            args=(email_config, episode_id, outcome, started_at, ended_at, png_path, svg_path),
+            name=f"episode-email-{episode_id}", daemon=True,
+        ).start()
+
+    def _send_episode_email(self, config, episode_id, outcome, started_at, ended_at, png_path, svg_path):
+        try:
+            sent, detail = self.monitor.send_episode_email(
+                config, episode_id, outcome, started_at, ended_at, png_path, svg_path)
+            if sent:
+                self.monitor.record(episode_id, "episode_email_sent", recipient=detail)
+                _log("episode_email_sent", episode_id=episode_id, recipient=detail)
+            else:
+                self.monitor.record(episode_id, "episode_email_skipped", reason=detail)
+                _log("episode_email_skipped", episode_id=episode_id, reason=detail)
+        except Exception as error:
+            self.monitor.record(episode_id, "episode_email_failed", error_type=type(error).__name__,
+                                message=str(error)[:240])
+            _log("episode_email_failed", episode_id=episode_id, error_type=type(error).__name__,
+                 message=str(error)[:240])
 
     def _status_locked(self):
         age = None if self.guardian is None else max(0.0, time.monotonic() - self.guardian["received_monotonic"])
