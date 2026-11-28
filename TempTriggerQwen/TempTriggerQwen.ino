@@ -21,7 +21,7 @@
 static const led_descriptor_t LED_DESCRIPTORS[LED_COUNT] = {
   { LED_GREEN_PIN,  "green (IO12)"  },
   { LED_YELLOW_PIN, "yellow (IO14)" },
-  { LED_RED_PIN,    "red (IO27)"    },
+  { LED_RED_PIN,    "red/temp output (IO27)" },
   { LED_BLUE_PIN,   "blue (IO26)"   }
 };
 
@@ -45,18 +45,6 @@ static bool g_has_reported = false;
 static bool g_alert_mode = false;
 static bool g_cooling_down = false;
 static bool g_guardian_sample_valid = false;
-static bool g_temp_alert_output_high = false;
-
-static void update_simulated_temp_output() {
-  const bool should_be_high = g_fridge.current_temp_c >= TEMP_THRESHOLD_C;
-  if (should_be_high == g_temp_alert_output_high) return;
-  g_temp_alert_output_high = should_be_high;
-  digitalWrite(TEMP_ALERT_OUTPUT_PIN, should_be_high ? HIGH : LOW);
-  Serial.printf("Simulated fridge temperature %.2f C: GPIO%u output %s (threshold %.2f C).\n",
-                g_fridge.current_temp_c, (unsigned)TEMP_ALERT_OUTPUT_PIN,
-                should_be_high ? "HIGH" : "LOW", TEMP_THRESHOLD_C);
-}
-
 static void connect_wifi_nonblocking() {
   if (WiFi.status() == WL_CONNECTED) return;
   const uint32_t now = millis();
@@ -296,8 +284,6 @@ static void maintain_emergency_stream() {
 
 void setup() {
   Serial.begin(SERIAL_BAUD_RATE);
-  pinMode(TEMP_ALERT_OUTPUT_PIN, OUTPUT);
-  digitalWrite(TEMP_ALERT_OUTPUT_PIN, LOW);
   delay(500);
   Serial.println("\nCombined Guardian + Fridge Simulator starting");
   snprintf(g_boot_id, sizeof(g_boot_id), "%08lx%08lx",
@@ -321,7 +307,6 @@ void setup() {
   } else {
     Serial.println("Startup simulator command SET_TEMP failed; keeping initialized temperature.");
   }
-  update_simulated_temp_output();
 
   const uint32_t now = millis();
   g_last_sensor_poll_ms = now - TEMP_POLL_INTERVAL_MS;
@@ -339,8 +324,6 @@ void loop() {
       fridge_print_status(&g_fridge);
     }
   }
-  update_simulated_temp_output();
-
   connect_wifi_nonblocking();
   if ((uint32_t)(now - g_last_sensor_poll_ms) >= TEMP_POLL_INTERVAL_MS) {
     g_last_sensor_poll_ms = now;
