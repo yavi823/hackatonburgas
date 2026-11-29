@@ -180,7 +180,7 @@ static void execute_received_task(JsonObjectConst task) {
   const bool executable = task["executable"] | false;
   const uint32_t expires_in_ms = task["expires_in_ms"] | 0;
   if (!task_id[0] || strlen(task_id) >= 32) return;
-  if (!g_guardian_sample_valid || !g_alert_mode || g_cooling_down) {
+  if (!g_demo_mode && (!g_guardian_sample_valid || !g_alert_mode || g_cooling_down)) {
     Serial.println("Task skipped because the latest local guardian sample is invalid or below threshold.");
     acknowledge_task(task_id, "rejected");
     return;

@@ -46,13 +46,14 @@ button{border:0;border-radius:10px;padding:0 16px;background:#6c8cff;color:#1013
 </style></head><body><main><h1>Local Qwen Chat</h1>
 <div class="sub">Your prompts go to the Qwen model running on your PC.</div>
 <div class="row"><button id="reset" class="secondary" type="button">New chat</button><span>Conversation stays in memory until the share stops.</span></div>
-<div class="row"><a href="/demo" style="color:#9bb1ff">Open fridge temperature demo</a></div>
+<div class="row"><a id="demo-link" href="/demo" style="color:#9bb1ff">Open fridge temperature demo</a></div>
 <div id="messages" aria-live="polite"></div><div id="status"></div>
 <form id="form"><textarea id="prompt" maxlength="2000" placeholder="Write a prompt…" required></textarea><button id="send" type="submit">Send</button></form>
 </main><script>
 const form=document.querySelector('#form'),promptBox=document.querySelector('#prompt'),messages=document.querySelector('#messages'),status=document.querySelector('#status'),send=document.querySelector('#send');
 let shareKey=decodeURIComponent(location.hash.slice(1))||sessionStorage.getItem('qwenShareKey')||'';
 if(shareKey){sessionStorage.setItem('qwenShareKey',shareKey);history.replaceState(null,'',location.pathname);}
+if(shareKey)document.querySelector('#demo-link').href='/demo#'+encodeURIComponent(shareKey);
 let chatId=sessionStorage.getItem('qwenChatId')||'';
 function add(role,text){const box=document.createElement('div');box.className='msg '+(role==='You'?'you':'bot');const label=document.createElement('div');label.className='label';label.textContent=role;const body=document.createElement('div');body.textContent=text;box.append(label,body);messages.append(box);messages.scrollTop=messages.scrollHeight;return body;}
 async function post(path,data={}){const headers={'Content-Type':'application/json'};if(shareKey)headers['Authorization']='Bearer '+shareKey;const response=await fetch(path,{method:'POST',headers,body:JSON.stringify(data)});const text=await response.text();let result;try{result=JSON.parse(text);}catch{throw new Error(`Request failed (${response.status}): ${text.slice(0,180)}`);}if(!response.ok)throw new Error(result.error||(`HTTP ${response.status}`));return result;}
