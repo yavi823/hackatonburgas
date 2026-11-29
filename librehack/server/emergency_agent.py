@@ -100,6 +100,7 @@ class EmergencyCoordinator:
             if any(command.get("execution_scope") != "ledcontroller_sim_v1" for command in self.catalog.commands.values()):
                 raise RuntimeError("Every dispatched command must be explicitly scoped to the LedController simulator")
         self.threshold = float(config.get("guardian_threshold_c", 30.0))
+        self.initial_cooling_target = float(config.get("initial_cooling_target_c", 29.0))
         self.cooldown = max(1, int(config.get("cooldown_seconds", 120)))
         self.guardian_max_age = max(10, int(config.get("guardian_max_age_seconds", 30)))
         state_db = base / config.get("state_db_path", ".tools/emergency_state.sqlite3")
@@ -127,6 +128,7 @@ class EmergencyCoordinator:
         self.seen_event_ids = set()
         self.event_id_order = deque()
         self.memory = deque(maxlen=4)
+        self.initial_cooling_issued = False
         self.proposal = None
         self.pending_tasks = deque()
         self.device_stream = None
@@ -205,6 +207,7 @@ class EmergencyCoordinator:
             if temperature >= self.threshold:
                 if self.state == "IDLE":
                     self.episode_id = uuid.uuid4().hex[:16]
+                    self.initial_cooling_issued = False
                     self.guardian_samples.clear()
                     self.guardian_samples.append({"temperature_c": sample["temperature_c"], "sensors_c": sample["sensors_c"],
                                                   "seq": sample["seq"], "device_time": sample["device_time"],
@@ -420,6 +423,7 @@ class EmergencyCoordinator:
             self.episode_started_at = None
             self.episode_samples.clear()
             self.recovery_streak = 0
+            self.initial_cooling_issued = False
             self.metrics.set_emergency_state("IDLE", 0)
 
     def _write_final_episode_report(self, episode_id, outcome):
@@ -593,7 +597,12 @@ class EmergencyCoordinator:
                     return
             inference_started = time.perf_counter()
             try:
-                proposal = self._infer(snapshot)
+                if snapshot.get("initial_cooling_required"):
+                    proposal = self._initial_cooling_proposal(snapshot)
+                    _log("FIRST ACTION", "Preparing the required initial COOL_TARGET response before asking "
+                         f"the LLM to plan follow-ups (target {self.initial_cooling_target:.1f} C).")
+                else:
+                    proposal = self._infer(snapshot)
                 error = None
             except Exception as exc:  # keep coordinator alive when model or vector retrieval fails
                 proposal = {"summary": "Planner unavailable; retain local safeguards and request operator review.",
@@ -643,6 +652,10 @@ class EmergencyCoordinator:
                     else:
                         for action in proposal.get("actions", []):
                             action["executable"] = False
+                    if snapshot.get("initial_cooling_required") and (
+                            not self.dispatch_enabled or any(task.get("command_id") == "COOL_TARGET"
+                                                             for task in queued_tasks)):
+                        self.initial_cooling_issued = True
                     self.proposal = proposal
                     self.last_error = error
                     self.memory.append({"summary": proposal["summary"], "actions": proposal["actions"]})
@@ -721,7 +734,33 @@ class EmergencyCoordinator:
             "events_untrusted": list(self.fridge_events),
         }
         return {"episode_id": self.episode_id, "revision": self.revision, "threshold_c": self.threshold,
-                "guardian": guardian, "fridge": fridge, "previous_plans": list(self.memory)}
+                "guardian": guardian, "fridge": fridge, "previous_plans": list(self.memory),
+                "initial_cooling_required": not self.initial_cooling_issued}
+
+    def _initial_cooling_proposal(self, snapshot):
+        """Produce a single allowlisted cooling task before model-led follow-up planning."""
+        guardian = snapshot.get("guardian")
+        command = self.catalog.commands.get("COOL_TARGET")
+        parameters = {"target_c": self.initial_cooling_target}
+        if (guardian is None or guardian["age_seconds"] > self.guardian_max_age or
+                guardian["temperature_c"] < self.threshold):
+            return {"summary": "Initial cooling skipped because the guardian breach is no longer fresh.",
+                    "actions": [], "operator_needed": True, "proposal_only": not self.dispatch_enabled,
+                    "source_revision": snapshot["revision"]}
+        if (command is None or not self._validate_parameters(parameters, command.get("parameters", {})) or
+                (self.dispatch_enabled and command.get("autonomous_allowed") is not True)):
+            return {"summary": "Initial cooling unavailable: COOL_TARGET is missing or disallowed by the command catalogue.",
+                    "actions": [], "operator_needed": True, "proposal_only": not self.dispatch_enabled,
+                    "source_revision": snapshot["revision"]}
+        reason = (f"First-response policy: authoritative guardian reading is "
+                  f"{guardian['temperature_c']:.1f} C, above the {self.threshold:.1f} C limit. "
+                  f"Set the simulator cooler target to {self.initial_cooling_target:.1f} C. "
+                  "This initial response does not rely on untrusted fridge mode or event text.")
+        return {"summary": "Guardian breach confirmed; start simulator cooling before model-led follow-up.",
+                "actions": [{"command_id": "COOL_TARGET", "parameters": parameters,
+                             "reason": reason, "executable": False}],
+                "operator_needed": False, "proposal_only": not self.dispatch_enabled,
+                "source_revision": snapshot["revision"]}
 
     def _infer(self, snapshot):
         guardian = snapshot["guardian"]
