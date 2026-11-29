@@ -74,7 +74,7 @@ canvas{width:100%;height:420px;display:block}.row{display:flex;align-items:cente
 a{color:#9bb1ff}
 </style></head><body><main>
 <a href="/">← Local Qwen Chat</a><h1>Fridge temperature demo</h1>
-<div class="muted">The simulator starts at 25°C. Press the button to set it to 25°C, then heat it to 31°C. The graph refreshes from Prometheus every second.</div>
+<div class="muted">The simulator starts at 25°C. Press the button to send SET_TEMP 31°C directly to the fridge simulator. The graph refreshes from Prometheus every second.</div>
 <section class="panel"><div class="row"><button id="start">Initiate temperature sequence</button><span id="status">Connecting to local demo…</span></div>
 <div id="readout">Latest Prometheus reading: waiting…</div></section>
 <section class="panel"><canvas id="chart" aria-label="Simulated fridge temperature from Prometheus"></canvas></section>
@@ -95,7 +95,7 @@ ctx.fillStyle='#9eabc0';ctx.fillText('Last 3 minutes · Prometheus · 1 s refres
 ctx.beginPath();ctx.strokeStyle='#55b9ff';ctx.lineWidth=3;let begun=false;for(const p of points){if(p.time<xmin)continue;const xx=x(p.time),yy=y(p.value);if(!begun){ctx.moveTo(xx,yy);begun=true;}else ctx.lineTo(xx,yy);}if(begun)ctx.stroke();
 if(points.length){const p=points[points.length-1];ctx.fillStyle='#55b9ff';ctx.beginPath();ctx.arc(x(p.time),y(p.value),4,0,Math.PI*2);ctx.fill();}
 }
-function updateLabels(d){const states={idle:'Ready — fridge starts at 25°C.',starting:'Setting simulated fridge to 25°C…',heating:'Heating toward 31°C…',complete:'Sequence complete: target reached.',failed:`Sequence stopped: ${d.demo.error||'unknown error'}`};statusBox.textContent=states[d.demo.state]||d.demo.state;if(d.demo.state==='starting'||d.demo.state==='heating')startButton.disabled=true;else startButton.disabled=false;const value=d.points.length?`${d.points[d.points.length-1].value.toFixed(2)}°C`:'no Prometheus sample yet';readout.textContent=`Latest simulated fridge reading: ${value} · target ${d.demo.target_temperature_c.toFixed(1)}°C`;}
+function updateLabels(d){const states={idle:'Ready — fridge starts at 25°C.',starting:'Sending SET_TEMP 31°C…',verifying:'SET_TEMP sent; waiting for 31°C telemetry…',complete:'Sequence complete: fridge reports 31°C.',failed:`Sequence stopped: ${d.demo.error||'unknown error'}`};statusBox.textContent=states[d.demo.state]||d.demo.state;if(d.demo.state==='starting'||d.demo.state==='verifying')startButton.disabled=true;else startButton.disabled=false;const value=d.points.length?`${d.points[d.points.length-1].value.toFixed(2)}°C`:'no Prometheus sample yet';readout.textContent=`Latest simulated fridge reading: ${value} · target ${d.demo.target_temperature_c.toFixed(1)}°C`;}
 async function refresh(){if(refreshPending)return;refreshPending=true;try{const data=await api('/api/demo/data');updateLabels(data);render(data.points);if(data.prometheus_error&&!data.points.length)statusBox.textContent+=' Prometheus: '+data.prometheus_error;}catch(error){statusBox.textContent=error.message;}finally{refreshPending=false;}}
 startButton.addEventListener('click',async()=>{startButton.disabled=true;statusBox.textContent='Starting sequence…';try{await api('/api/demo/start',{method:'POST',body:'{}'});await refresh();}catch(error){statusBox.textContent=error.message;startButton.disabled=false;}});
 window.addEventListener('resize',()=>render(lastData||[]));refresh();setInterval(refresh,1000);

@@ -186,15 +186,13 @@ class EmergencyCoordinator:
                 raise RuntimeError("Cannot start the demo while an emergency episode is active")
             if self.pending_tasks:
                 raise RuntimeError("Cannot start the demo while a fridge command is pending")
-            if self.demo_state in {"starting", "heating"}:
+            if self.demo_state in {"starting", "heating", "verifying"}:
                 raise RuntimeError("A temperature demo is already running")
-            for command_id, parameters in (
-                    ("SET_TEMP", {"target_c": 25.0}),
-                    ("DEFROST_TARGET", {"target_c": self.demo_target_c})):
-                command = self.catalog.commands.get(command_id)
-                if (command is None or command.get("execution_scope") != "ledcontroller_sim_v1" or
-                        not self._validate_parameters(parameters, command.get("parameters", {}))):
-                    raise RuntimeError(f"Demo command {command_id} is missing or invalid in the simulator catalogue")
+            command = self.catalog.commands.get("SET_TEMP")
+            parameters = {"target_c": self.demo_target_c}
+            if (command is None or command.get("execution_scope") != "ledcontroller_sim_v1" or
+                    not self._validate_parameters(parameters, command.get("parameters", {}))):
+                raise RuntimeError("Demo command SET_TEMP is missing or invalid in the simulator catalogue")
             stream = self.device_stream
             if stream is None:
                 raise RuntimeError("ESP32 command stream is disconnected")
@@ -206,15 +204,15 @@ class EmergencyCoordinator:
             self.demo_started_at = datetime.now(LOCAL_TIMEZONE).isoformat(timespec="seconds")
             try:
                 stream.send_json({"type": "demo_mode", "enabled": True})
-                self._send_demo_task_locked("SET_TEMP", {"target_c": 25.0},
-                                            "Demo start: set simulated fridge temperature to 25 C.")
+                self._send_demo_task_locked("SET_TEMP", parameters,
+                                            f"Demo action: set simulated fridge temperature directly to {self.demo_target_c:.1f} C.")
             except OSError as error:
                 self.demo_state = "failed"
                 self.demo_error = "ESP32 command stream disconnected while starting the sequence"
                 self.demo_pending_task = None
                 self.device_stream = None
                 raise RuntimeError(self.demo_error) from error
-            _log("DEMO START", f"Sequence {self.demo_sequence_id}: set fridge to 25 C, then heat to {self.demo_target_c:.1f} C.")
+            _log("DEMO START", f"Sequence {self.demo_sequence_id}: send SET_TEMP {self.demo_target_c:.1f} C to fridge ESP.")
             return self._demo_status_locked()
 
     def _send_demo_task_locked(self, command_id, parameters, reason):
@@ -295,7 +293,7 @@ class EmergencyCoordinator:
                                           "seq": sample["seq"], "device_time": sample["device_time"],
                                           "uptime_ms": sample["uptime_ms"], "received_at_utc": received_at_utc})
             if temperature >= self.threshold:
-                if self.demo_state in {"starting", "heating"}:
+                if self.demo_state in {"starting", "heating", "verifying"}:
                     self._abort_demo_locked("Guardian alarm took priority over the temperature demo")
                 if self.state == "IDLE":
                     self.episode_id = uuid.uuid4().hex[:16]
@@ -476,7 +474,7 @@ class EmergencyCoordinator:
 
     def _observe_demo_temperature_locked(self, temperature_c):
         self.demo_current_temperature_c = float(temperature_c)
-        if self.demo_state == "heating" and temperature_c >= self.demo_target_c - 0.05:
+        if self.demo_state == "verifying" and temperature_c >= self.demo_target_c - 0.05:
             self.demo_state = "complete"
             self.demo_error = None
             if self.device_stream is not None:
@@ -638,7 +636,7 @@ class EmergencyCoordinator:
             task = self._pending_task_locked(time.monotonic())
             state = self.state
             stream.send_json({"type": "connected", "state": state})
-            if self.demo_state in {"starting", "heating"}:
+            if self.demo_state in {"starting", "heating", "verifying"}:
                 stream.send_json({"type": "demo_mode", "enabled": True})
                 if self.demo_pending_task is not None:
                     task = dict(self.demo_pending_task)
@@ -719,24 +717,12 @@ class EmergencyCoordinator:
                         except OSError:
                             self.device_stream = None
                 elif command_id == "SET_TEMP":
-                    self.demo_state = "heating"
-                    try:
-                        self._send_demo_task_locked(
-                            "DEFROST_TARGET", {"target_c": self.demo_target_c},
-                            f"Demo sequence: raise simulated fridge temperature to {self.demo_target_c:.1f} C.")
-                    except OSError as error:
-                        self.demo_state = "failed"
-                        self.demo_error = "ESP32 command stream disconnected before heating command"
-                        if self.device_stream is not None:
-                            try:
-                                self.device_stream.send_json({"type": "demo_mode", "enabled": False})
-                            except OSError:
-                                pass
-                        self.device_stream = None
-                        _log("DEMO ERROR", f"{self.demo_error}: {error}")
+                    self.demo_state = "verifying"
+                    _log("DEMO STEP", f"SET_TEMP acknowledged; waiting for fridge telemetry at {self.demo_target_c:.1f} C.")
                 else:
-                    self.demo_state = "heating"
-                    _log("DEMO STEP", f"{command_id} executed; watching telemetry until {self.demo_target_c:.1f} C.")
+                    self.demo_state = "failed"
+                    self.demo_error = f"Unexpected demo command {command_id}"
+                    _log("DEMO ERROR", self.demo_error)
                 _log("DEMO ACK", f"{command_id}: {result} | sequence {self.demo_sequence_id}")
                 return {"ok": True, "task_id": task_id, "result": result,
                         "demo": self._demo_status_locked()}
