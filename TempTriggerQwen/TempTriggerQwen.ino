@@ -38,6 +38,20 @@ static bool g_has_reported = false;
 static bool g_alert_mode = false;
 static bool g_cooling_down = false;
 static bool g_guardian_sample_valid = false;
+static int8_t g_fridge_threshold_output_state = -1;
+
+static void update_fridge_threshold_output() {
+  const bool high = g_fridge.current_temp_c >= TEMP_THRESHOLD_C;
+  digitalWrite(FRIDGE_THRESHOLD_OUTPUT_PIN, high ? HIGH : LOW);
+  const int8_t state = high ? 1 : 0;
+  if (state != g_fridge_threshold_output_state) {
+    Serial.printf("[FRIDGE OUTPUT] GPIO%u -> %s (simulated fridge %.2f C; threshold %.2f C).\n",
+                  FRIDGE_THRESHOLD_OUTPUT_PIN, high ? "HIGH" : "LOW",
+                  g_fridge.current_temp_c, TEMP_THRESHOLD_C);
+    g_fridge_threshold_output_state = state;
+  }
+}
+
 static void connect_wifi_nonblocking() {
   if (WiFi.status() == WL_CONNECTED) return;
   const uint32_t now = millis();
@@ -317,7 +331,10 @@ void setup() {
                 GUARDIAN_GREEN_MAX_C, GUARDIAN_RED_MIN_C, GUARDIAN_LED_YELLOW_PIN,
                 GUARDIAN_RED_MIN_C, GUARDIAN_LED_RED_PIN,
                 GUARDIAN_BUZZER_PIN, (unsigned long)GUARDIAN_RED_BUZZER_MS);
+  pinMode(FRIDGE_THRESHOLD_OUTPUT_PIN, OUTPUT);
+  digitalWrite(FRIDGE_THRESHOLD_OUTPUT_PIN, LOW);
   fridge_init(&g_fridge, FRIDGE_INITIAL_TEMP_C);
+  update_fridge_threshold_output();
   fridge_print_status(&g_fridge);
   serial_cmd_init(&g_fridge);
   if (serial_cmd_execute_remote("SET_TEMP", true, FRIDGE_BOOT_TEMP_C)) {
@@ -325,6 +342,7 @@ void setup() {
   } else {
     Serial.println("Startup simulator command SET_TEMP failed; keeping initialized temperature.");
   }
+  update_fridge_threshold_output();
   fridge_service_set_fan(&g_fridge, true, g_fridge.current_temp_c);
   fridge_print_status(&g_fridge);
   serial_cmd_log_event("FAN_TARGET", "executed", "default startup fan enabled; target held at current temperature");
@@ -338,11 +356,13 @@ void setup() {
 
 void loop() {
   serial_cmd_poll();
+  update_fridge_threshold_output();
   guardian_indicators_service();
   const uint32_t now = millis();
   if ((uint32_t)(now - g_last_fridge_step_ms) >= FRIDGE_SIM_INTERVAL_MS) {
     g_last_fridge_step_ms = now;
     if (fridge_sim_step(&g_fridge)) {
+      update_fridge_threshold_output();
       fridge_print_status(&g_fridge);
     }
   }
