@@ -210,7 +210,10 @@ def wait_for_model(config):
             with urllib.request.urlopen(url, timeout=3):
                 print(" ready.")
                 return
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError, OSError):
+            # During vLLM startup/restart the HTTP socket may accept and then
+            # close without sending a response (http.client.RemoteDisconnected).
+            # Treat that exactly like a not-ready response and keep polling.
             print(".", end="", flush=True)
             time.sleep(3)
     raise SystemExit("\nTimed out waiting for vLLM. Check Docker with: docker compose logs -f vllm")
