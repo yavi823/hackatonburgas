@@ -21,13 +21,25 @@ void guardian_display_init() {
   Wire.begin(GUARDIAN_DISPLAY_SDA_PIN, GUARDIAN_DISPLAY_SCL_PIN);
   Wire.setClock(100000);
   delay(20);
-  if (i2c_device_present(0x3C)) {
-    g_display_address = 0x3C;
-  } else if (i2c_device_present(0x3D)) {
-    g_display_address = 0x3D;
-  } else {
-    Serial.printf("[OLED] No I2C display ACK on GPIO%u/GPIO%u (tried 0x3C and 0x3D).\n",
-                  GUARDIAN_DISPLAY_SDA_PIN, GUARDIAN_DISPLAY_SCL_PIN);
+  Serial.printf("[OLED] Scanning I2C (SDA GPIO%u, SCL GPIO%u)...\n",
+                GUARDIAN_DISPLAY_SDA_PIN, GUARDIAN_DISPLAY_SCL_PIN);
+  int found = 0;
+  bool supported_display_found = false;
+  for (uint8_t address = 1; address < 127; ++address) {
+    if (!i2c_device_present(address)) continue;
+    ++found;
+    Serial.printf("[OLED] I2C device found at 0x%02X.\n", address);
+    if (!supported_display_found && (address == 0x3C || address == 0x3D)) {
+      g_display_address = address;
+      supported_display_found = true;
+    }
+  }
+  if (found == 0) {
+    Serial.println("[OLED] No I2C devices found. Check SDA/SCL, power, and ground.");
+    return;
+  }
+  if (!supported_display_found) {
+    Serial.println("[OLED] I2C responded, but no SSD1306 address 0x3C/0x3D was found.");
     return;
   }
   g_display_ready = g_display.begin(SSD1306_SWITCHCAPVCC, g_display_address);

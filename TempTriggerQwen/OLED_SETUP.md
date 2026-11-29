@@ -8,12 +8,14 @@ The guardian sketch drives the SBC-OLED01 as an SSD1306 128x64 I2C display and r
 | --- | --- |
 | VCC | 3V3 |
 | GND | GND |
-| SDA | GPIO23 |
-| SCL | GPIO32 |
+| SDA | GPIO32 |
+| SCL | GPIO23 |
 
-Use the 3.3 V supply so the I2C logic levels match the ESP32. The sketch uses I2C address `0x3C` by default. On the SBC-OLED01 this can be changed to `0x3D` using the address-select resistor on the display board.
+Use the 3.3 V supply so the I2C logic levels match the ESP32. The sketch scans for the display at I2C address `0x3C` or `0x3D`.
 
-GPIO32 is now the display's SCL line, so the buzzer output was moved to GPIO4. Connect the buzzer signal to GPIO4.
+The sketch scans the I2C bus at startup and prints each discovered device address to the Serial Monitor. It initializes the SSD1306 display at address `0x3C` or `0x3D`.
+
+The buzzer signal connects to GPIO4.
 
 ## Arduino IDE libraries
 
