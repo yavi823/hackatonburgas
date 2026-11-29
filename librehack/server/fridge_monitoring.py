@@ -57,15 +57,15 @@ class FridgeEpisodeMonitor:
         return png_path, svg_path, source, self._sparkline(series.get("guardian_max", []))
 
     def render_episode_graph(self, episode_id, start_time, end_time, fallback_samples, threshold_c=30.0):
-        """Render a single chart covering every alert/recovery cycle in an episode."""
+        """Render the email/final episode chart using only authoritative guardian readings."""
         series = self._query_prometheus(start_time, end_time)
         source = "Prometheus scrape"
-        if not series.get("guardian_max") and not series.get("fridge_sim"):
+        if not series.get("guardian_max"):
             source = "accepted ESP32 telemetry (Prometheus unavailable or not scraped yet)"
-            series = {
-                "guardian_max": [(p["time"], p["guardian_max"]) for p in fallback_samples],
-                "fridge_sim": [(p["time"], p["fridge_sim"]) for p in fallback_samples],
-            }
+            series["guardian_max"] = [(p["time"], p["guardian_max"]) for p in fallback_samples]
+        # The fridge simulator reports untrusted demo data. Keep it off the final
+        # episode chart attached to email; the live segment graphs can still show it.
+        series = {"guardian_max": series.get("guardian_max", [])}
         png_path, svg_path = self._write_graph(f"{episode_id}-episode", episode_id, series, source, threshold_c)
         return png_path, svg_path, source, self._sparkline(series.get("guardian_max", []))
 
