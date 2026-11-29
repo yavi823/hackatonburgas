@@ -4,19 +4,36 @@
 #include <Adafruit_SSD1306.h>
 #include <Arduino.h>
 #include <Wire.h>
+#include <math.h>
 
 #include "guardian_display_config.h"
 
 static Adafruit_SSD1306 g_display(GUARDIAN_DISPLAY_WIDTH, GUARDIAN_DISPLAY_HEIGHT, &Wire, -1);
 static bool g_display_ready = false;
+static uint8_t g_display_address = GUARDIAN_DISPLAY_I2C_ADDRESS;
+
+static bool i2c_device_present(uint8_t address) {
+  Wire.beginTransmission(address);
+  return Wire.endTransmission() == 0;
+}
 
 void guardian_display_init() {
   Wire.begin(GUARDIAN_DISPLAY_SDA_PIN, GUARDIAN_DISPLAY_SCL_PIN);
   Wire.setClock(100000);
-  g_display_ready = g_display.begin(SSD1306_SWITCHCAPVCC, GUARDIAN_DISPLAY_I2C_ADDRESS);
+  delay(20);
+  if (i2c_device_present(0x3C)) {
+    g_display_address = 0x3C;
+  } else if (i2c_device_present(0x3D)) {
+    g_display_address = 0x3D;
+  } else {
+    Serial.printf("[OLED] No I2C display ACK on GPIO%u/GPIO%u (tried 0x3C and 0x3D).\n",
+                  GUARDIAN_DISPLAY_SDA_PIN, GUARDIAN_DISPLAY_SCL_PIN);
+    return;
+  }
+  g_display_ready = g_display.begin(SSD1306_SWITCHCAPVCC, g_display_address);
   if (!g_display_ready) {
     Serial.printf("[OLED] Init failed at I2C address 0x%02X (SDA GPIO%u, SCL GPIO%u).\n",
-                  GUARDIAN_DISPLAY_I2C_ADDRESS,
+                  g_display_address,
                   GUARDIAN_DISPLAY_SDA_PIN, GUARDIAN_DISPLAY_SCL_PIN);
     return;
   }
@@ -24,59 +41,52 @@ void guardian_display_init() {
   g_display.setTextColor(SSD1306_WHITE);
   g_display.setTextSize(1);
   g_display.setCursor(0, 0);
-  g_display.println("Guardian temperature");
+  g_display.println("GUARDIAN SENSOR 1");
+  g_display.println("Reading: -- C");
   g_display.println();
-  g_display.println("Waiting for sensors...");
+  g_display.println("GUARDIAN SENSOR 2");
+  g_display.println("Reading: -- C");
   g_display.display();
   Serial.printf("[OLED] SBC-OLED01 ready: SSD1306 128x64, I2C 0x%02X, SDA GPIO%u, SCL GPIO%u.\n",
-                GUARDIAN_DISPLAY_I2C_ADDRESS,
+                g_display_address,
                 GUARDIAN_DISPLAY_SDA_PIN, GUARDIAN_DISPLAY_SCL_PIN);
 }
 
 void guardian_display_show_readings(const float *temperatures_c, size_t count,
                                     float guardian_max_c, float alarm_threshold_c) {
-  if (!g_display_ready || temperatures_c == nullptr || count < 2) return;
+  if (!g_display_ready || temperatures_c == nullptr || count == 0) return;
 
   g_display.clearDisplay();
   g_display.setTextColor(SSD1306_WHITE);
   g_display.setTextSize(1);
   g_display.setCursor(0, 0);
-  g_display.println("GUARDIAN SENSORS");
-  g_display.drawFastHLine(0, 10, GUARDIAN_DISPLAY_WIDTH, SSD1306_WHITE);
+  g_display.println("GUARDIAN SENSOR 1");
+  g_display.print("Reading: ");
+  if (count > 0 && isfinite(temperatures_c[0])) {
+    g_display.print(temperatures_c[0], 2);
+    g_display.println(" C");
+  } else {
+    g_display.println("-- C (no reading)");
+  }
 
-  g_display.setCursor(0, 17);
-  g_display.print("Sensor 1: ");
-  g_display.print(temperatures_c[0], 2);
-  g_display.println(" C");
+  g_display.setCursor(0, 25);
+  g_display.println("GUARDIAN SENSOR 2");
+  g_display.print("Reading: ");
+  if (count > 1 && isfinite(temperatures_c[1])) {
+    g_display.print(temperatures_c[1], 2);
+    g_display.println(" C");
+  } else {
+    g_display.println("-- C (no reading)");
+  }
 
-  g_display.setCursor(0, 31);
-  g_display.print("Sensor 2: ");
-  g_display.print(temperatures_c[1], 2);
-  g_display.println(" C");
-
-  g_display.drawFastHLine(0, 45, GUARDIAN_DISPLAY_WIDTH, SSD1306_WHITE);
-  g_display.setCursor(0, 52);
-  g_display.print(guardian_max_c >= alarm_threshold_c ? "ALERT" : "NORMAL");
-  g_display.print("  max ");
-  g_display.print(guardian_max_c, 1);
-  g_display.print(" C");
-  g_display.display();
-}
-
-void guardian_display_show_sensor_error(size_t found, size_t expected) {
-  if (!g_display_ready) return;
-  g_display.clearDisplay();
-  g_display.setTextColor(SSD1306_WHITE);
-  g_display.setTextSize(1);
-  g_display.setCursor(0, 0);
-  g_display.println("GUARDIAN SENSORS");
-  g_display.drawFastHLine(0, 10, GUARDIAN_DISPLAY_WIDTH, SSD1306_WHITE);
-  g_display.setCursor(0, 22);
-  g_display.print("Found ");
-  g_display.print((unsigned)found);
-  g_display.print(" / ");
-  g_display.print((unsigned)expected);
-  g_display.setCursor(0, 38);
-  g_display.println("Check GPIO33 wiring");
+  g_display.drawFastHLine(0, 49, GUARDIAN_DISPLAY_WIDTH, SSD1306_WHITE);
+  g_display.setCursor(0, 54);
+  if (count > 1 && isfinite(temperatures_c[0]) && isfinite(temperatures_c[1]) && isfinite(guardian_max_c)) {
+    g_display.print(guardian_max_c >= alarm_threshold_c ? "ALERT  " : "MAX    ");
+    g_display.print(guardian_max_c, 1);
+    g_display.print(" C");
+  } else {
+    g_display.print("Waiting for readings");
+  }
   g_display.display();
 }

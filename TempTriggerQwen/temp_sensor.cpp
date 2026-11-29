@@ -63,28 +63,38 @@ void temp_sensor_init(uint8_t pin, size_t expected_count) {
 }
 
 bool temp_sensor_read_all_c(float *temps_c_out, size_t count) {
+  return temp_sensor_read_available_c(temps_c_out, count) == count;
+}
+
+size_t temp_sensor_read_available_c(float *temps_c_out, size_t count) {
   if (g_sensors == nullptr || temps_c_out == nullptr ||
       count == 0 || count > TEMP_SENSOR_MAX_DEVICES) {
-    return false;
+    return 0;
   }
 
-  if (g_discovered_count < count) {
-    discover_sensors();
-    if (g_discovered_count < count) {
-      return false;
-    }
+  for (size_t i = 0; i < count; ++i) {
+    temps_c_out[i] = NAN;
   }
+  if (g_discovered_count == 0 || g_discovered_count < count) {
+    discover_sensors();
+  }
+  if (g_discovered_count == 0) return 0;
 
   g_sensors->requestTemperatures();
-  for (size_t i = 0; i < count; ++i) {
+  size_t valid_count = 0;
+  const size_t readable_count = (g_discovered_count < count) ? g_discovered_count : count;
+  for (size_t i = 0; i < readable_count; ++i) {
     const float temp_c = g_sensors->getTempC(g_addresses[i]);
     if (temp_c == DEVICE_DISCONNECTED_C || isnan(temp_c)) {
-      g_discovered_count = 0;  // Force ROM re-discovery on next poll.
-      return false;
+      continue;
     }
     temps_c_out[i] = temp_c;
+    ++valid_count;
   }
-  return true;
+  if (valid_count < readable_count) {
+    g_discovered_count = 0;  // Force ROM re-discovery on next poll.
+  }
+  return valid_count;
 }
 
 size_t temp_sensor_discovered_count(void) {

@@ -4,6 +4,7 @@
  * fridge simulator state, and recent command events are sent together.
  */
 #include <ArduinoJson.h>
+#include <math.h>
 #include <Preferences.h>
 #include <WiFi.h>
 #include <esp_system.h>
@@ -236,12 +237,15 @@ static void log_temperatures(const float *temps_c, size_t count, bool armed) {
 }
 
 static void process_guardian_sample() {
-  float temps_c[TEMP_SENSOR_COUNT] = {0.0f};
-  if (!temp_sensor_read_all_c(temps_c, TEMP_SENSOR_COUNT)) {
+  float temps_c[TEMP_SENSOR_COUNT] = {NAN, NAN};
+  const size_t valid_count = temp_sensor_read_available_c(temps_c, TEMP_SENSOR_COUNT);
+  if (valid_count < TEMP_SENSOR_COUNT) {
     g_guardian_sample_valid = false;
-    guardian_display_show_sensor_error(temp_sensor_discovered_count(), TEMP_SENSOR_COUNT);
-    Serial.printf("Guardian sensor read failed (found %u/%u). No new server decision will be requested.\n",
-                  (unsigned)temp_sensor_discovered_count(), (unsigned)TEMP_SENSOR_COUNT);
+    guardian_display_show_readings(temps_c, TEMP_SENSOR_COUNT, NAN, TEMP_THRESHOLD_C);
+    Serial.printf("Guardian sensor read failed (valid readings %u/%u; devices found %u). "
+                  "No new server decision will be requested.\n",
+                  (unsigned)valid_count, (unsigned)TEMP_SENSOR_COUNT,
+                  (unsigned)temp_sensor_discovered_count());
     return;
   }
   g_guardian_sample_valid = true;

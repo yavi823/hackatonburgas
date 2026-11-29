@@ -22,6 +22,6 @@ Install these from **Sketch > Include Library > Manage Libraries**:
 - **Adafruit SSD1306**
 - **Adafruit GFX Library**
 
-The display shows the latest two guardian readings and whether the maximum has reached the 30 °C alert threshold. If the sensors are not detected, it displays the detected/expected count and the sensor data pin to check (GPIO33).
+The display always shows labeled rows for Guardian Sensor 1 and Guardian Sensor 2, plus the latest maximum and alert state when both readings are valid. A missing sensor is shown as `-- C` while the other sensor can still display its current reading. Check the sensor data line on GPIO33 if either reading is missing.
 
 I2C pins and display address are configured in `guardian_display_config.h`.
