@@ -14,6 +14,7 @@ import struct
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import OrderedDict, defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,6 +45,7 @@ button{border:0;border-radius:10px;padding:0 16px;background:#6c8cff;color:#1013
 </style></head><body><main><h1>Local Qwen Chat</h1>
 <div class="sub">Your prompts go to the Qwen model running on your PC.</div>
 <div class="row"><button id="reset" class="secondary" type="button">New chat</button><span>Conversation stays in memory until the share stops.</span></div>
+<div class="row"><a href="/demo" style="color:#9bb1ff">Open fridge temperature demo</a></div>
 <div id="messages" aria-live="polite"></div><div id="status"></div>
 <form id="form"><textarea id="prompt" maxlength="2000" placeholder="Write a prompt…" required></textarea><button id="send" type="submit">Send</button></form>
 </main><script>
@@ -56,6 +58,45 @@ async function post(path,data={}){const headers={'Content-Type':'application/jso
 async function createChat(){const result=await post('/api/chat/new');chatId=result.chat_id;sessionStorage.setItem('qwenChatId',chatId);messages.replaceChildren();status.textContent='New chat ready.';}
 form.addEventListener('submit',async e=>{e.preventDefault();const text=promptBox.value.trim();if(!text)return;add('You',text);promptBox.value='';send.disabled=true;status.textContent='Qwen is thinking…';try{if(!chatId)await createChat();const result=await post('/api/chat',{chat_id:chatId,prompt:text});add('Qwen',result.response);status.textContent='';}catch(error){status.textContent=error.message;}finally{send.disabled=false;promptBox.focus();}});
 document.querySelector('#reset').addEventListener('click',async()=>{try{await createChat();}catch(error){status.textContent=error.message;}});
+</script></body></html>'''
+
+DEMO_PAGE = r'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fridge temperature demo</title><style>
+*{box-sizing:border-box}body{margin:0;background:#10131b;color:#edf0f7;font:16px system-ui,sans-serif}
+main{max-width:1000px;margin:auto;min-height:100vh;padding:22px}h1{font-size:1.4rem;margin:4px 0 8px}.muted{color:#aab2c5;font-size:.9rem}
+.panel{background:#182130;border:1px solid #34435b;border-radius:14px;padding:18px;margin:18px 0}
+button{border:0;border-radius:9px;padding:12px 18px;background:#6c8cff;color:#10131b;font-weight:700;font-size:1rem;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}#status{margin-left:12px;color:#cbd5e8}#readout{font-size:1.05rem;margin-top:14px}
+canvas{width:100%;height:420px;display:block}.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+a{color:#9bb1ff}
+</style></head><body><main>
+<a href="/">← Local Qwen Chat</a><h1>Fridge temperature demo</h1>
+<div class="muted">The simulator starts at 25°C. Press the button to set it to 25°C, then heat it to 31°C. The graph refreshes from Prometheus every second.</div>
+<section class="panel"><div class="row"><button id="start">Initiate temperature sequence</button><span id="status">Connecting to local demo…</span></div>
+<div id="readout">Latest Prometheus reading: waiting…</div></section>
+<section class="panel"><canvas id="chart" aria-label="Simulated fridge temperature from Prometheus"></canvas></section>
+</main><script>
+const shareKey=decodeURIComponent(location.hash.slice(1))||sessionStorage.getItem('qwenShareKey')||'';
+if(shareKey){sessionStorage.setItem('qwenShareKey',shareKey);history.replaceState(null,'',location.pathname);}
+const startButton=document.querySelector('#start'),statusBox=document.querySelector('#status'),readout=document.querySelector('#readout'),canvas=document.querySelector('#chart'),ctx=canvas.getContext('2d');
+let latest=null,lastData=null;
+async function api(path,options={}){const headers={...(options.headers||{})};if(shareKey)headers.Authorization='Bearer '+shareKey;if(options.body)headers['Content-Type']='application/json';const response=await fetch(path,{...options,headers});const data=await response.json().catch(()=>({error:'Invalid server response'}));if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);return data;}
+function render(points){lastData=points;const rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;canvas.width=Math.max(1,Math.round(rect.width*dpr));canvas.height=Math.max(1,Math.round(rect.height*dpr));ctx.setTransform(dpr,0,0,dpr,0,0);const w=rect.width,h=rect.height;ctx.clearRect(0,0,w,h);const pad={l:52,r:18,t:20,b:34},pw=w-pad.l-pad.r,ph=h-pad.t-pad.b;ctx.font='12px system-ui';ctx.fillStyle='#b8c4d6';ctx.strokeStyle='#46556b';ctx.lineWidth=1;
+if(!points.length){ctx.fillText('Waiting for Prometheus samples…',pad.l+12,pad.t+24);return;}
+const now=Date.now()/1000,xmin=now-180,xmax=now;const vals=points.map(p=>p.value),low=Math.min(24,Math.floor(Math.min(...vals)-1)),high=Math.max(32,Math.ceil(Math.max(...vals)+1));
+const x=t=>pad.l+(t-xmin)/(xmax-xmin)*pw,y=v=>pad.t+(high-v)/(high-low)*ph;
+for(let v=Math.ceil(low);v<=high;v++){const yy=y(v);ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.fillText(`${v}°C`,8,yy+4);}
+const thresholdY=y(30);ctx.save();ctx.setLineDash([6,5]);ctx.strokeStyle='#f0aa58';ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(pad.l,thresholdY);ctx.lineTo(w-pad.r,thresholdY);ctx.stroke();ctx.restore();ctx.fillStyle='#f0aa58';ctx.fillText('30°C threshold',w-pad.r-92,thresholdY-6);
+for(let minute=3;minute>=0;minute--){const xx=x(now-minute*60);ctx.fillStyle='#9eabc0';ctx.fillText(minute===0?'now':`-${minute}m`,xx-12,h-19);}
+ctx.fillStyle='#9eabc0';ctx.fillText('Last 3 minutes · Prometheus · 1 s refresh',pad.l,h-8);
+ctx.beginPath();ctx.strokeStyle='#55b9ff';ctx.lineWidth=3;let begun=false;for(const p of points){if(p.time<xmin)continue;const xx=x(p.time),yy=y(p.value);if(!begun){ctx.moveTo(xx,yy);begun=true;}else ctx.lineTo(xx,yy);}if(begun)ctx.stroke();
+if(points.length){const p=points[points.length-1];ctx.fillStyle='#55b9ff';ctx.beginPath();ctx.arc(x(p.time),y(p.value),4,0,Math.PI*2);ctx.fill();}
+}
+function updateLabels(d){const states={idle:'Ready — fridge starts at 25°C.',starting:'Setting simulated fridge to 25°C…',heating:'Heating toward 31°C…',complete:'Sequence complete: target reached.',failed:`Sequence stopped: ${d.demo.error||'unknown error'}`};statusBox.textContent=states[d.demo.state]||d.demo.state;if(d.demo.state==='starting'||d.demo.state==='heating')startButton.disabled=true;else startButton.disabled=false;const value=d.points.length?`${d.points[d.points.length-1].value.toFixed(2)}°C`:'no Prometheus sample yet';readout.textContent=`Latest simulated fridge reading: ${value} · target ${d.demo.target_temperature_c.toFixed(1)}°C`;}
+async function refresh(){try{const data=await api('/api/demo/data');updateLabels(data);render(data.points);if(data.prometheus_error&&!data.points.length)statusBox.textContent+=' Prometheus: '+data.prometheus_error;}catch(error){statusBox.textContent=error.message;}}
+startButton.addEventListener('click',async()=>{startButton.disabled=true;statusBox.textContent='Starting sequence…';try{await api('/api/demo/start',{method:'POST',body:'{}'});await refresh();}catch(error){statusBox.textContent=error.message;startButton.disabled=false;}});
+window.addEventListener('resize',()=>render(lastData||[]));refresh();setInterval(refresh,1000);
 </script></body></html>'''
 
 
@@ -264,6 +305,16 @@ def main():
             self.end_headers()
             self.wfile.write(data)
 
+        def share_authorized(self):
+            share_key = getattr(self.server, "share_key", None)
+            if not share_key:
+                return True
+            provided = self.headers.get("Authorization", "")
+            if provided.startswith("Bearer ") and hmac.compare_digest(provided[7:], share_key):
+                return True
+            self.send_json(401, {"error": "Open the full private share link from the server terminal first."})
+            return False
+
         def do_GET(self):
             if self.path == "/metrics":
                 if metrics is None:
@@ -287,13 +338,52 @@ def main():
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if self.path == "/api/demo/data":
+                if not self.share_authorized():
+                    return
+                if emergency is None:
+                    self.send_json(503, {"error": "Emergency simulator is disabled"})
+                    return
+                points = []
+                metrics_error = None
+                try:
+                    end = time.time()
+                    query = urllib.parse.urlencode({
+                        "query": 'fridge_temperature_c{source="fridge_sim"}',
+                        "start": max(0, end - 180), "end": end, "step": "1",
+                    })
+                    headers = {"Accept": "application/json"}
+                    metrics_token = os.environ.get("QWEN_METRICS_TOKEN", "")
+                    if metrics_token:
+                        headers["Authorization"] = "Bearer " + metrics_token
+                    request = urllib.request.Request(
+                        f"{os.environ.get('QWEN_PROMETHEUS_URL', 'http://127.0.0.1:9090').rstrip('/')}/api/v1/query_range?{query}",
+                        headers=headers,
+                    )
+                    with urllib.request.urlopen(request, timeout=2.5) as response:
+                        payload = json.loads(response.read(1_000_000))
+                    if payload.get("status") == "success":
+                        for series in payload.get("data", {}).get("result", []):
+                            for stamp, value in series.get("values", []):
+                                value = float(value)
+                                if math.isfinite(value):
+                                    points.append({"time": float(stamp), "value": value})
+                        points.sort(key=lambda point: point["time"])
+                        points = points[-240:]
+                    else:
+                        metrics_error = "Prometheus query did not succeed"
+                except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+                    metrics_error = str(error)[:160]
+                self.send_json(200, {"demo": emergency.demo_status(), "points": points,
+                                     "prometheus_error": metrics_error})
+                return
             if self.path == "/api/emergency/stream":
                 self.handle_emergency_stream()
                 return
-            if self.path not in {"/", "/index.html"}:
+            if self.path not in {"/", "/index.html", "/demo"}:
                 self.send_error(404)
                 return
-            data = PAGE.encode("utf-8")
+            data = (DEMO_PAGE if self.path == "/demo" else PAGE).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
@@ -370,6 +460,12 @@ def main():
                                 raise ValueError("telemetry data must be a JSON object")
                             result = emergency.combined_telemetry(data)
                             peer.send_json({"type": "telemetry_ack", **result})
+                        elif kind == "fridge_telemetry":
+                            data = message.get("data")
+                            if not isinstance(data, dict):
+                                raise ValueError("fridge telemetry data must be a JSON object")
+                            result = emergency.fridge_only_telemetry(data)
+                            peer.send_json({"type": "telemetry_ack", **result})
                         elif kind == "ack":
                             result = emergency.acknowledge_task(message)
                             peer.send_json({"type": "ack_ack", **result})
@@ -427,6 +523,24 @@ def main():
             return True
 
         def do_POST(self):
+            if self.path == "/api/demo/start":
+                if not self.share_authorized():
+                    return
+                if emergency is None:
+                    self.send_json(503, {"error": "Emergency simulator is disabled"})
+                    return
+                if not self.client_allowed():
+                    self.send_json(429, {"error": "Request rate limit reached"})
+                    return
+                try:
+                    self.read_json_body(limit=1024)
+                    result = emergency.start_demo_sequence()
+                    self.send_json(202, result)
+                except RuntimeError as error:
+                    self.send_json(409, {"error": str(error)})
+                except (OverflowError, ValueError, json.JSONDecodeError) as error:
+                    self.send_json(400, {"error": str(error)[:200]})
+                return
             emergency_routes = {
                 "/api/emergency/guardian": ("guardian", "guardian_report"),
                 "/api/emergency/telemetry": ("guardian", "combined_telemetry"),
@@ -456,13 +570,8 @@ def main():
             if self.path not in {"/api/chat", "/api/chat/new", "/api/reset"}:
                 self.send_json(404, {"error": "Not found"})
                 return
-            share_key = getattr(self.server, "share_key", None)
-            if share_key:
-                provided = self.headers.get("Authorization", "")
-                authorized = provided.startswith("Bearer ") and hmac.compare_digest(provided[7:], share_key)
-                if not authorized:
-                    self.send_json(401, {"error": "This private share link is missing its access key. Open the full link from the terminal."})
-                    return
+            if not self.share_authorized():
+                return
             if not self.client_allowed():
                 self.send_json(429, {"error": "Rate limit reached; try again in a minute"})
                 return

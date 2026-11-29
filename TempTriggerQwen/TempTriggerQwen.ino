@@ -40,6 +40,8 @@ static bool g_has_reported = false;
 static bool g_alert_mode = false;
 static bool g_cooling_down = false;
 static bool g_guardian_sample_valid = false;
+static bool g_demo_mode = false;
+static uint32_t g_telemetry_report_interval_ms = FRIDGE_REPORT_INTERVAL_MS;
 static int8_t g_fridge_threshold_output_state = -1;
 
 static void update_fridge_threshold_output() {
@@ -128,6 +130,38 @@ static bool send_combined_telemetry(const float *temps_c, float guardian_temp_c)
   }
 }
 
+static bool send_fridge_only_telemetry() {
+  if (WiFi.status() != WL_CONNECTED || !emergency_stream_connected()) return false;
+
+  uint32_t latest_event_id = g_last_event_id_sent;
+  serial_cmd_copy_events_json(g_last_event_id_sent, g_events_json, sizeof(g_events_json), &latest_event_id);
+  char device_local_time[32];
+  if (!device_clock_format_local(device_local_time, sizeof(device_local_time))) device_local_time[0] = '\0';
+
+  const int n = snprintf(g_telemetry_body, sizeof(g_telemetry_body),
+      "{\"type\":\"fridge_telemetry\",\"data\":{\"fridge_id\":\"%s\",\"boot_id\":\"%s\","
+      "\"seq\":%lu,\"device_time\":\"%s\",\"uptime_ms\":%lu,"
+      "\"temperature_c\":%.2f,\"mode\":\"%s\","
+      "\"actuators\":{\"cooler\":%s,\"defrost_heater\":%s,\"fan\":%s,"
+      "\"door_open\":%s,\"shutdown\":%s},\"events\":%s}}",
+      FRIDGE_ID, g_boot_id, (unsigned long)++g_sequence, device_local_time,
+      (unsigned long)millis(), g_fridge.current_temp_c, fridge_mode_name(g_fridge.mode),
+      g_fridge.cooler_active ? "true" : "false",
+      g_fridge.defrost_active ? "true" : "false",
+      g_fridge.fan_active ? "true" : "false",
+      g_fridge.door_open ? "true" : "false",
+      g_fridge.shutdown_active ? "true" : "false", g_events_json);
+  if (n < 0 || (size_t)n >= sizeof(g_telemetry_body)) {
+    Serial.println("Fridge-only demo telemetry exceeded its fixed buffer.");
+    return false;
+  }
+  if (!emergency_stream_send_json(g_telemetry_body)) return false;
+  g_last_event_id_sent = latest_event_id;
+  Serial.printf("[DEMO TELEMETRY] Fridge %.2f C (seq %lu).\n",
+                g_fridge.current_temp_c, (unsigned long)g_sequence);
+  return true;
+}
+
 static bool acknowledge_task(const char *task_id, const char *result) {
   const int length = snprintf(g_task_body, sizeof(g_task_body),
       "{\"type\":\"ack\",\"fridge_id\":\"%s\",\"task_id\":\"%s\",\"result\":\"%s\"}",
@@ -208,6 +242,14 @@ static void on_emergency_stream_message(const char *message, size_t length) {
     if (!task.isNull()) execute_received_task(task);
   } else if (strcmp(type, "connected") == 0) {
     Serial.println("Emergency command stream ready.");
+  } else if (strcmp(type, "demo_mode") == 0) {
+    g_demo_mode = g_task_document["enabled"] | false;
+    g_telemetry_report_interval_ms = g_demo_mode ? FRIDGE_DEMO_REPORT_INTERVAL_MS : FRIDGE_REPORT_INTERVAL_MS;
+    g_has_reported = false;
+    g_last_report_ms = millis() - g_telemetry_report_interval_ms;
+    Serial.printf("[DEMO] %s; fridge telemetry interval %lu ms.\n",
+                  g_demo_mode ? "temperature sequence mode on" : "temperature sequence mode off",
+                  (unsigned long)g_telemetry_report_interval_ms);
   } else if (strcmp(type, "telemetry_ack") == 0) {
     Serial.printf("Server accepted telemetry: %s (seq %lu).\n",
                   g_task_document["state"] | "unknown",
@@ -246,6 +288,14 @@ static void process_guardian_sample() {
                   "No new server decision will be requested.\n",
                   (unsigned)valid_count, (unsigned)TEMP_SENSOR_COUNT,
                   (unsigned)temp_sensor_discovered_count());
+    const uint32_t now = millis();
+    if (g_demo_mode && (!g_has_reported ||
+        (uint32_t)(now - g_last_report_ms) >= g_telemetry_report_interval_ms)) {
+      if (send_fridge_only_telemetry()) {
+        g_last_report_ms = now;
+        g_has_reported = true;
+      }
+    }
     return;
   }
   g_guardian_sample_valid = true;
@@ -285,7 +335,7 @@ static void process_guardian_sample() {
     return;
   }
 
-  if (!g_has_reported || send_now || (uint32_t)(now - g_last_report_ms) >= FRIDGE_REPORT_INTERVAL_MS) {
+  if (!g_has_reported || send_now || (uint32_t)(now - g_last_report_ms) >= g_telemetry_report_interval_ms) {
     if (send_combined_telemetry(temps_c, max_temp_c)) {
       g_last_report_ms = now;
       g_has_reported = true;

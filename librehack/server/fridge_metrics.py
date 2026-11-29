@@ -97,6 +97,18 @@ class FridgeMetrics:
         for name in ("cooler", "defrost_heater", "fan", "door_open", "shutdown"):
             self.actuator.labels(name).set(1 if actuators.get(name) is True else 0)
 
+    def observe_fridge_only(self, fridge_temp_c, mode, actuators=None):
+        """Update fridge gauges during a demo even if guardian sensors are disconnected."""
+        self.telemetry.inc()
+        self.last_report.set_to_current_time()
+        self.temperature.labels("fridge_sim").set(float(fridge_temp_c))
+        mode = mode if mode in MODES else "UNKNOWN"
+        for candidate in MODES:
+            self.mode.labels(candidate).set(1 if candidate == mode else 0)
+        actuators = actuators or {}
+        for name in ("cooler", "defrost_heater", "fan", "door_open", "shutdown"):
+            self.actuator.labels(name).set(1 if actuators.get(name) is True else 0)
+
     def record_device_event(self, command_id, result):
         self.device_events.labels(self._command(command_id), self._result(result)).inc()
 
