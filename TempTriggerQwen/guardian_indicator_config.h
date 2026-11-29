@@ -11,8 +11,8 @@ static const float GUARDIAN_RED_MIN_C = 30.0f;    // Red and buzzer at or above 
 static const uint8_t GUARDIAN_LED_GREEN_PIN = 14;
 static const uint8_t GUARDIAN_LED_YELLOW_PIN = 25;
 static const uint8_t GUARDIAN_LED_RED_PIN = 26;
-// GPIO7 is reserved for SPI flash on the classic ESP32 DevKit; GPIO32 drives the buzzer.
-static const uint8_t GUARDIAN_BUZZER_PIN = 32;
+// GPIO7 is reserved for SPI flash; GPIO32 is used by the OLED I2C bus.
+static const uint8_t GUARDIAN_BUZZER_PIN = 4;
 static const bool GUARDIAN_INDICATORS_ACTIVE_HIGH = true;
 static const uint32_t GUARDIAN_RED_BUZZER_MS = 3000;
 

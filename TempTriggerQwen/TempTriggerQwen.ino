@@ -14,6 +14,7 @@
 #include "device_clock.h"
 #include "emergency_stream.h"
 #include "fridge_sim.h"
+#include "guardian_display.h"
 #include "guardian_indicators.h"
 #include "serial_cmd.h"
 #include "temp_sensor.h"
@@ -238,6 +239,7 @@ static void process_guardian_sample() {
   float temps_c[TEMP_SENSOR_COUNT] = {0.0f};
   if (!temp_sensor_read_all_c(temps_c, TEMP_SENSOR_COUNT)) {
     g_guardian_sample_valid = false;
+    guardian_display_show_sensor_error(temp_sensor_discovered_count(), TEMP_SENSOR_COUNT);
     Serial.printf("Guardian sensor read failed (found %u/%u). No new server decision will be requested.\n",
                   (unsigned)temp_sensor_discovered_count(), (unsigned)TEMP_SENSOR_COUNT);
     return;
@@ -251,6 +253,7 @@ static void process_guardian_sample() {
     if (temps_c[i] >= TEMP_THRESHOLD_C) breached = true;
   }
   print_guardian_readings(temps_c, max_temp_c);
+  guardian_display_show_readings(temps_c, TEMP_SENSOR_COUNT, max_temp_c, TEMP_THRESHOLD_C);
   guardian_indicators_update(max_temp_c);
 
   const uint32_t now = millis();
@@ -310,6 +313,7 @@ void setup() {
   Serial.begin(SERIAL_BAUD_RATE);
   delay(500);
   Serial.println("\nCombined Guardian + Fridge Simulator starting");
+  guardian_display_init();
   snprintf(g_boot_id, sizeof(g_boot_id), "%08lx%08lx",
            (unsigned long)esp_random(), (unsigned long)esp_random());
 
