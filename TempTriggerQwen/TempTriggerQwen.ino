@@ -13,18 +13,10 @@
 #include "config.h"
 #include "device_clock.h"
 #include "emergency_stream.h"
-#include "fridge_indicators.h"
 #include "fridge_sim.h"
-#include "led_array.h"
+#include "guardian_indicators.h"
 #include "serial_cmd.h"
 #include "temp_sensor.h"
-
-static const led_descriptor_t LED_DESCRIPTORS[LED_COUNT] = {
-  { LED_GREEN_PIN,  "green (IO12)"  },
-  { LED_YELLOW_PIN, "yellow (IO14)" },
-  { LED_RED_PIN,    "red/temp output (IO27)" },
-  { LED_BLUE_PIN,   "fan output (IO26)" }
-};
 
 static fridge_state_t g_fridge;
 static Preferences g_preferences;
@@ -245,6 +237,7 @@ static void process_guardian_sample() {
     if (temps_c[i] >= TEMP_THRESHOLD_C) breached = true;
   }
   print_guardian_readings(temps_c, max_temp_c);
+  guardian_indicators_update(max_temp_c);
 
   const uint32_t now = millis();
   bool send_now = false;
@@ -317,9 +310,14 @@ void setup() {
   g_preferences.begin("fridge-agent", false);
 
   temp_sensor_init(TEMP_SENSOR_PIN, TEMP_SENSOR_COUNT);
-  led_array_init(LED_DESCRIPTORS, LED_COUNT, LED_ACTIVE_HIGH);
+  guardian_indicators_init();
+  Serial.printf("Guardian LEDs: green < %.1f C (GPIO%u), yellow %.1f-<%.1f C (GPIO%u), "
+                "red >= %.1f C (GPIO%u); red buzzer GPIO%u for %lu ms.\n",
+                GUARDIAN_GREEN_MAX_C, GUARDIAN_LED_GREEN_PIN,
+                GUARDIAN_GREEN_MAX_C, GUARDIAN_RED_MIN_C, GUARDIAN_LED_YELLOW_PIN,
+                GUARDIAN_RED_MIN_C, GUARDIAN_LED_RED_PIN,
+                GUARDIAN_BUZZER_PIN, (unsigned long)GUARDIAN_RED_BUZZER_MS);
   fridge_init(&g_fridge, FRIDGE_INITIAL_TEMP_C);
-  fridge_indicators_update(&g_fridge, TEMP_WARN_THRESHOLD_C, TEMP_CRIT_THRESHOLD_C);
   fridge_print_status(&g_fridge);
   serial_cmd_init(&g_fridge);
   if (serial_cmd_execute_remote("SET_TEMP", true, FRIDGE_BOOT_TEMP_C)) {
@@ -328,10 +326,9 @@ void setup() {
     Serial.println("Startup simulator command SET_TEMP failed; keeping initialized temperature.");
   }
   fridge_service_set_fan(&g_fridge, true, g_fridge.current_temp_c);
-  fridge_indicators_update(&g_fridge, TEMP_WARN_THRESHOLD_C, TEMP_CRIT_THRESHOLD_C);
   fridge_print_status(&g_fridge);
   serial_cmd_log_event("FAN_TARGET", "executed", "default startup fan enabled; target held at current temperature");
-  Serial.println("Default simulator fan enabled; GPIO26 set HIGH.");
+  Serial.println("Default simulated fridge fan enabled.");
 
   const uint32_t now = millis();
   g_last_sensor_poll_ms = now - TEMP_POLL_INTERVAL_MS;
@@ -341,11 +338,11 @@ void setup() {
 
 void loop() {
   serial_cmd_poll();
+  guardian_indicators_service();
   const uint32_t now = millis();
   if ((uint32_t)(now - g_last_fridge_step_ms) >= FRIDGE_SIM_INTERVAL_MS) {
     g_last_fridge_step_ms = now;
     if (fridge_sim_step(&g_fridge)) {
-      fridge_indicators_update(&g_fridge, TEMP_WARN_THRESHOLD_C, TEMP_CRIT_THRESHOLD_C);
       fridge_print_status(&g_fridge);
     }
   }

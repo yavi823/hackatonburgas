@@ -9,8 +9,6 @@
 
 #include "config.h"
 #include "device_clock.h"
-#include "fridge_indicators.h"
-#include "led_array.h"
 
 static fridge_state_t *g_fridge = nullptr;
 static char g_line_buf[64];
@@ -173,7 +171,6 @@ static bool parse_float_arg(const char *arg, float *out) {
 }
 
 static void apply_and_report() {
-  fridge_indicators_update(g_fridge, TEMP_WARN_THRESHOLD_C, TEMP_CRIT_THRESHOLD_C);
   fridge_print_status(g_fridge);
 }
 
@@ -207,7 +204,6 @@ static void execute_line(char *line) {
   }
   if (strcmp(line, "status") == 0) {
     fridge_print_status(g_fridge);
-    led_array_print_status();
     serial_cmd_log_event("STATUS", "executed", fridge_mode_name(g_fridge->mode));
   } else if (strncmp(line, "settemp ", 8) == 0 && parse_float_arg(line + 8, &target_c) &&
              target_c >= FRIDGE_MIN_TEMP_C && target_c <= FRIDGE_MAX_TEMP_C) {
@@ -294,7 +290,7 @@ bool serial_cmd_execute_remote(const char *command_id, bool has_target, float ta
   } else if (strcmp(command_id, "SHUTDOWN") == 0 && !has_target) {
     fridge_service_shutdown(g_fridge);
     apply_and_report();
-    serial_cmd_log_event(command_id, "executed", "simulator shutdown target applied; fan output is low");
+    serial_cmd_log_event(command_id, "executed", "simulator shutdown target applied; simulated fan stopped");
   } else {
     serial_cmd_log_event(command_id, "rejected", "unknown command or invalid parameter set");
     return false;
