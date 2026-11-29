@@ -6,6 +6,7 @@ import binascii
 import hashlib
 import hmac
 import json
+import math
 import os
 import select
 import secrets
@@ -80,7 +81,7 @@ a{color:#9bb1ff}
 const shareKey=decodeURIComponent(location.hash.slice(1))||sessionStorage.getItem('qwenShareKey')||'';
 if(shareKey){sessionStorage.setItem('qwenShareKey',shareKey);history.replaceState(null,'',location.pathname);}
 const startButton=document.querySelector('#start'),statusBox=document.querySelector('#status'),readout=document.querySelector('#readout'),canvas=document.querySelector('#chart'),ctx=canvas.getContext('2d');
-let latest=null,lastData=null;
+let lastData=null,refreshPending=false;
 async function api(path,options={}){const headers={...(options.headers||{})};if(shareKey)headers.Authorization='Bearer '+shareKey;if(options.body)headers['Content-Type']='application/json';const response=await fetch(path,{...options,headers});const data=await response.json().catch(()=>({error:'Invalid server response'}));if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);return data;}
 function render(points){lastData=points;const rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;canvas.width=Math.max(1,Math.round(rect.width*dpr));canvas.height=Math.max(1,Math.round(rect.height*dpr));ctx.setTransform(dpr,0,0,dpr,0,0);const w=rect.width,h=rect.height;ctx.clearRect(0,0,w,h);const pad={l:52,r:18,t:20,b:34},pw=w-pad.l-pad.r,ph=h-pad.t-pad.b;ctx.font='12px system-ui';ctx.fillStyle='#b8c4d6';ctx.strokeStyle='#46556b';ctx.lineWidth=1;
 if(!points.length){ctx.fillText('Waiting for Prometheus samples…',pad.l+12,pad.t+24);return;}
@@ -94,7 +95,7 @@ ctx.beginPath();ctx.strokeStyle='#55b9ff';ctx.lineWidth=3;let begun=false;for(co
 if(points.length){const p=points[points.length-1];ctx.fillStyle='#55b9ff';ctx.beginPath();ctx.arc(x(p.time),y(p.value),4,0,Math.PI*2);ctx.fill();}
 }
 function updateLabels(d){const states={idle:'Ready — fridge starts at 25°C.',starting:'Setting simulated fridge to 25°C…',heating:'Heating toward 31°C…',complete:'Sequence complete: target reached.',failed:`Sequence stopped: ${d.demo.error||'unknown error'}`};statusBox.textContent=states[d.demo.state]||d.demo.state;if(d.demo.state==='starting'||d.demo.state==='heating')startButton.disabled=true;else startButton.disabled=false;const value=d.points.length?`${d.points[d.points.length-1].value.toFixed(2)}°C`:'no Prometheus sample yet';readout.textContent=`Latest simulated fridge reading: ${value} · target ${d.demo.target_temperature_c.toFixed(1)}°C`;}
-async function refresh(){try{const data=await api('/api/demo/data');updateLabels(data);render(data.points);if(data.prometheus_error&&!data.points.length)statusBox.textContent+=' Prometheus: '+data.prometheus_error;}catch(error){statusBox.textContent=error.message;}}
+async function refresh(){if(refreshPending)return;refreshPending=true;try{const data=await api('/api/demo/data');updateLabels(data);render(data.points);if(data.prometheus_error&&!data.points.length)statusBox.textContent+=' Prometheus: '+data.prometheus_error;}catch(error){statusBox.textContent=error.message;}finally{refreshPending=false;}}
 startButton.addEventListener('click',async()=>{startButton.disabled=true;statusBox.textContent='Starting sequence…';try{await api('/api/demo/start',{method:'POST',body:'{}'});await refresh();}catch(error){statusBox.textContent=error.message;startButton.disabled=false;}});
 window.addEventListener('resize',()=>render(lastData||[]));refresh();setInterval(refresh,1000);
 </script></body></html>'''
