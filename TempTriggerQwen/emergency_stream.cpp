@@ -219,7 +219,9 @@ void emergency_stream_poll(emergency_stream_message_fn on_message) {
         if (masked || len > sizeof(g_rx) - 14 || (opcode >= 0x8 && len > 125)) { emergency_stream_disconnect(); return; }
         if (g_rx_used < offset + (size_t)len) return;
         if (opcode == 0x1 && on_message) {
-            g_rx[offset + len] = '\0';
+            // The callback receives the frame length, so do not NUL-terminate
+            // in-place: offset+len is the next frame's header when TCP has
+            // coalesced multiple WebSocket messages into this read buffer.
             on_message((const char *)(g_rx + offset), (size_t)len);
         } else if (opcode == 0x9) {
             if (!send_frame(0xA, g_rx + offset, (size_t)len)) { emergency_stream_disconnect(); return; }
